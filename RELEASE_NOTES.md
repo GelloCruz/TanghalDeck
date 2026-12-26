@@ -1,3 +1,13 @@
+# 1.1.34
+
+### Video backgrounds
+- Brightness, contrast, saturation, blur and opacity now run on the graphics card, so changing them no longer drops frames.
+- New Ultra (60 FPS) performance mode, chosen by hand.
+
+### Bible
+- New Text case option: Normal, UPPERCASE, lowercase, Capitalize Each Word.
+- Six more versions: Ang Dating Biblia 1905 (Tagalog), Pinadayag (Cebuano), BBE, Webster, YLT, Geneva 1599.
+
 # 1.1.33
 
 ### Audio Mixer

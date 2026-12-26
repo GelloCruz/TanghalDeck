@@ -12,11 +12,12 @@ from tkinter import messagebox
 # grab: seconds between copies of a presenting screen for the small preview.
 # manager: milliseconds between Saved Lyrics preview pictures while something is on a display.
 LEVELS = {
+    "ultra": dict(label="Ultra (60 FPS)", fps=60, grab=0.1, manager=100, blend=True),
     "high": dict(label="High (30 FPS)", fps=30, grab=0.1, manager=100, blend=True),
     "balanced": dict(label="Balanced (24 FPS)", fps=24, grab=0.5, manager=200, blend=True),
     "light": dict(label="Light (15 FPS)", fps=15, grab=2.0, manager=500, blend=False),
 }
-ORDER = ["high", "balanced", "light"]
+ORDER = ["ultra", "high", "balanced", "light"]
 WINDOW = 4.0        # seconds per automatic check
 
 
@@ -107,7 +108,7 @@ def recommend(specs, draw_ms=0.0):
         level = 2
     if draw_ms:
         level = max(level, 2 if draw_ms > 22 else 1 if draw_ms > 13 else 0)
-    return ORDER[level]
+    return ORDER[level + 1]        # Automatic never picks 60 FPS; it is chosen by hand
 
 
 # ---------- what the video is really doing ----------

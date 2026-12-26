@@ -14,10 +14,21 @@ ALIASES = {"gn": 0, "ex": 1, "ps": 18, "awit": 18, "mga awit": 18, "kawikaan": 1
  "marcos": 40, "lk": 41, "lucas": 41, "jn": 42, "juan": 42, "gawa": 43, "roma": 44, "php": 49, "jas": 58,
  "santiago": 58, "pahayag": 65, "isaias": 22, "1 juan": 61, "1 corinto": 45, "2 corinto": 46}
 DEFAULT_STYLE = {"font": "Segoe UI", "font_size": 48, "text_color": "#ffffff", "background": "#0b1026",
-                 "width": 85, "height": 75, "align": "center", "bg_media": "",
+                 "width": 85, "height": 75, "align": "center", "case": "normal", "bg_media": "",
                  "brightness": 100, "contrast": 100, "saturation": 100,
                  "softness": 0, "effect_opacity": 100, "motion_speed": 100}
 ALIGNMENTS = ("left", "center", "right", "justify")
+TEXT_CASES = {"normal": "Normal", "upper": "UPPERCASE", "lower": "lowercase", "title": "Capitalize Each Word"}
+
+def apply_case(text, mode):
+    """How the verse looks on screen; the saved and searched text is never changed."""
+    if mode == "upper":
+        return text.upper()
+    if mode == "lower":
+        return text.lower()
+    if mode == "title":     # str.title() would give "God'S"
+        return re.sub(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*", lambda m: m.group().capitalize(), text)
+    return text
 
 def find_book(name):
     name = " ".join(name.casefold().replace(".", "").split())
@@ -171,6 +182,7 @@ def draw(cv, slide, style, w, h):
     cv.delete("body", "ref")        # the background picture stays
     cv.configure(bg=backdrop(style))
     text, ref = slide
+    text = apply_case(text, style.get("case", "normal"))
     bw, bh = w * style["width"] / 100, h * style["height"] / 100
     left, align = (w - bw) / 2, style.get("align", "center")
     size = max(6, int(style["font_size"] * h / 720))
@@ -396,6 +408,13 @@ class Library:
         align.grid(row=8, column=1, sticky="ew", pady=2)
         align.bind("<<ComboboxSelected>>", lambda e: self.set_style("align", align.get().lower()))
 
+        label(9, "Text case")
+        case = self.case = ttk.Combobox(form, state="readonly", values=list(TEXT_CASES.values()))
+        case.set(TEXT_CASES.get(self.style["case"], "Normal"))
+        case.grid(row=9, column=1, sticky="ew", pady=2)
+        case.bind("<<ComboboxSelected>>",
+                  lambda e: self.set_style("case", list(TEXT_CASES)[case.current()]))
+
         # Background image/video tuning uses the same processing pipeline as the
         # app's other presentation backgrounds (Pillow/FFmpeg worker thread).
         bg_adjustments = tk.LabelFrame(right, text="Background Visual Adjustments",
@@ -595,6 +614,7 @@ class Library:
         self.style.update(DEFAULT_STYLE)        # same dict the projector uses
         self.family.set(self.style["font"])
         self.align.set(self.style["align"].title())
+        self.case.set(TEXT_CASES.get(self.style["case"], "Normal"))
         self.show_media_name()
         for key, scale in self.scales.items():
             scale.set(self.style[key])
