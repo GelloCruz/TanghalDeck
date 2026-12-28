@@ -9,3 +9,4 @@ soundcard>=0.4.4
 PySide6
 cyndilib==0.1.4
 sounddevice>=0.5.1
+pedalboard>=0.9.17
