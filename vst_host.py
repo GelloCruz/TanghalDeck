@@ -47,10 +47,12 @@ class NativeVST3Chain:
             if enabled:
                 try:
                     plugin["bridge"] = NativeVST3Bridge(executable, path, self.sample_rate)
-                    if plugin["bridge"].channels != 2:
+                    if plugin["bridge"].channels not in (1, 2):
                         raise ValueError(
-                            f"Plugin bus is {plugin['bridge'].channels}-channel; mixer strips currently require stereo."
+                            f"Plugin bus is {plugin['bridge'].channels}-channel; "
+                            "mixer strips support mono or stereo VST3 effects."
                         )
+                    plugin["channels"] = plugin["bridge"].channels
                 except Exception as exc:
                     if plugin["bridge"] is not None:
                         plugin["bridge"].close()
@@ -71,9 +73,19 @@ class NativeVST3Chain:
                     continue
                 try:
                     output = np.empty_like(audio)
+                    channels = int(item.get("channels", getattr(bridge, "channels", 2)))
                     for start in range(0, len(audio), 512):
                         end = min(len(audio), start + 512)
-                        output[start:end] = bridge.process_block(audio[start:end])
+                        block = audio[start:end]
+                        # A mono effect is useful on a stereo mixer strip too. Feed it
+                        # a centred mono signal, then return its result to both sides.
+                        plugin_input = block.mean(axis=1, keepdims=True) if channels == 1 else block
+                        processed = bridge.process_block(plugin_input)
+                        if channels == 1:
+                            if processed.ndim != 2 or processed.shape[1] != 1:
+                                raise ValueError(f"Mono plugin returned an invalid shape: {processed.shape}")
+                            processed = np.repeat(processed, 2, axis=1)
+                        output[start:end] = processed
                     if output.shape != audio.shape or not np.isfinite(output).all():
                         raise ValueError("Plugin returned invalid audio samples.")
                     audio = output
