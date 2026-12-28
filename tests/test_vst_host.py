@@ -80,6 +80,40 @@ class FakeNativeBridge:
 
 
 class NativeVSTChainTests(unittest.TestCase):
+    def test_channel_chain_replacement_waits_for_active_processing(self):
+        import threading
+        import time
+        import camera_live
+
+        class Chain:
+            def __init__(self):
+                self.closed = False
+            def close(self):
+                self.closed = True
+
+        channel = camera_live.Channel.__new__(camera_live.Channel)
+        channel._vst_lock = threading.RLock()
+        old_chain, new_chain = Chain(), Chain()
+        channel.vst_chain = old_chain
+        entered = threading.Event()
+        finished = threading.Event()
+
+        def replace():
+            channel.set_vst_chain(new_chain)
+            finished.set()
+
+        with channel._vst_lock:
+            worker = threading.Thread(target=replace)
+            worker.start()
+            time.sleep(0.05)
+            self.assertFalse(finished.is_set())
+            self.assertFalse(old_chain.closed)
+
+        worker.join(timeout=1)
+        self.assertTrue(finished.is_set())
+        self.assertTrue(old_chain.closed)
+        self.assertIs(channel.vst_chain, new_chain)
+
     def test_native_chain_splits_1024_frame_capture_into_supported_blocks(self):
         bridge_module = types.ModuleType("native_vst3_bridge")
         bridge_module.NativeVST3Bridge = FakeNativeBridge
