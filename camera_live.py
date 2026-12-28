@@ -274,16 +274,20 @@ class Channel:
             self._recovering = False
             self.reconnect_attempts = 0
         if self.feeds:
-            if not self.alive:
-                return
+            # Keep child strips synchronized with the physical source. If the
+            # interface disconnects or returns with fewer channels, clear old
+            # queued samples so a removed input cannot leak stale audio.
             data = numpy.asarray(data, dtype="float32")
-            data = data.reshape(len(data), -1)
-            self.count = data.shape[1]      # the app gives any new input its own strip
+            data = data.reshape(len(data), -1) if data.size else numpy.empty((0, 0), dtype="float32")
+            self.count = data.shape[1]
             for index, child in self.feeds:
-                # An input the device no longer has goes quiet. It must never carry a neighbour's sound.
-                child.alive = index < data.shape[1]     # alive only once sound really arrives
+                child.alive = bool(self.alive and index < data.shape[1])
                 if child.alive:
                     child.take(numpy, data[:, index])
+                else:
+                    child.chunks.clear()
+                    child.levels = [-60.0, -60.0]
+                    child.input_levels = []
             return
         # Some Windows audio drivers return mono even when stereo was requested.
         # Normalize every source to two channels before the mixer combines it.
