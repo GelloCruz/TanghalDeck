@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdint>
+#include <cstddef>\n#include <cstdint>
 
 namespace TanghalDeck::VST3IPC {
 constexpr std::uint32_t kMagic = 0x54445633; // "TDV3"
