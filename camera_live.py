@@ -229,6 +229,7 @@ class Channel:
         self.gain, self.levels, self.ready, self.proc = 1.0, [-60.0, -60.0], False, None
         # Buffer short Windows/WASAPI scheduling delays without unbounded latency.
         self.chunks = collections.deque(maxlen=32)
+        self.dropped_chunks = 0
         self.alive = bool(name)
         self.count, self.pick, self.trim = 0, (0, 1), None   # inputs, streamed pair (None: all), volume per input
         self.input_levels = []
@@ -298,6 +299,10 @@ class Channel:
         # Some Windows audio drivers return mono even when stereo was requested.
         # Normalize every source to two channels before the mixer combines it.
         data = numpy.asarray(data, dtype="float32")
+        # Driver glitches can occasionally deliver NaN/Inf samples. Keep them
+        # out of VSTs, meters, encoders and the master limiter.
+        if data.size and not numpy.isfinite(data).all():
+            data = numpy.nan_to_num(data, copy=True, nan=0.0, posinf=1.0, neginf=-1.0)
         if data.ndim == 2 and data.shape[1] >= 2:
             self.count = data.shape[1]
             if self.trim:
@@ -346,7 +351,9 @@ class Channel:
             if peaks.max() >= 0.99:
                 self.clipped = True
             self.levels = [max(-60.0, 20 * math.log10(float(p) + 1e-9)) for p in peaks]
-        self.chunks.append(data)
+        if len(self.chunks) == self.chunks.maxlen:
+            self.dropped_chunks = getattr(self, "dropped_chunks", 0) + 1
+        self.chunks.append(data)  # deque drops the oldest block to keep latency bounded
 
     # repeats: (milliseconds, how much feeds back, how loud)
     REPEATS = {"Echo": (300, 0.45, 0.5), "Big hall echo": (450, 0.6, 0.55),
