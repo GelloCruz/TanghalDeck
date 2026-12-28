@@ -691,10 +691,25 @@ def install(studio, header, strips):
 
         def populate():
             listing.clear()
+            channel = studio.mixer.channels.get(key)
+            chain = getattr(channel, "vst_chain", None)
+            runtime = {item.get("path", "").casefold(): item
+                       for item in getattr(chain, "plugins", []) if isinstance(item, dict)}
             for entry in current:
-                item = QListWidgetItem(entry["path"])
+                path = entry["path"]
+                state = runtime.get(path.casefold(), {})
+                failed = bool(state.get("failed"))
+                enabled = bool(entry.get("enabled", True))
+                label = path.replace("/", "\\").rsplit("\\", 1)[-1]
+                if failed:
+                    label += "  [FAILED]"
+                elif not enabled:
+                    label += "  [OFF]"
+                item = QListWidgetItem(label)
+                item.setToolTip(path)
+                item.setData(Qt.UserRole, path)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked if entry.get("enabled", True) else Qt.Unchecked)
+                item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
                 listing.addItem(item)
 
         def add_plugin():
@@ -714,10 +729,22 @@ def install(studio, header, strips):
             if 0 <= row < len(current):
                 current.pop(row)
                 populate()
+                listing.setCurrentRow(min(row, len(current) - 1))
+
+        def move_plugin(offset):
+            row = listing.currentRow()
+            target = row + offset
+            if not (0 <= row < len(current) and 0 <= target < len(current)):
+                return
+            current[row], current[target] = current[target], current[row]
+            populate()
+            listing.setCurrentRow(target)
 
         actions = QHBoxLayout()
         add = QPushButton("Add VST3 Folder…")
         remove = QPushButton("Remove Selected")
+        up = QPushButton("Move Up")
+        down = QPushButton("Move Down")
         retry = QPushButton("Retry Failed")
         retry.setToolTip("Restart failed VST3 plugin hosts without restarting TanghalDeck")
 
@@ -739,8 +766,12 @@ def install(studio, header, strips):
         retry.clicked.connect(retry_failed)
         add.clicked.connect(add_plugin)
         remove.clicked.connect(remove_plugin)
+        up.clicked.connect(lambda: move_plugin(-1))
+        down.clicked.connect(lambda: move_plugin(1))
         actions.addWidget(add)
         actions.addWidget(remove)
+        actions.addWidget(up)
+        actions.addWidget(down)
         actions.addWidget(retry)
         actions.addStretch(1)
         layout.addLayout(actions)
