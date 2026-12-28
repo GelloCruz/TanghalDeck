@@ -35,6 +35,20 @@ jobs:
       - name: Install packages
         run: python -m pip install -r requirements.txt pyinstaller
 
+      - name: Checkout Steinberg VST3 SDK
+        shell: pwsh
+        run: git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
+
+      - name: Build native VST3 host
+        shell: pwsh
+        run: |
+          cmake -S native_vst3 -B build/native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=$env:RUNNER_TEMP\vst3sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $host = "build/native-vst3/bin/Release/tanghaldeck_vst3_host.exe"
+          if (-not (Test-Path $host)) { throw "Native VST3 host executable was not produced: $host" }
+
       - name: Build DisplayControl.exe
         shell: bash
         run: |
@@ -42,8 +56,9 @@ jobs:
             --collect-all cyndilib --collect-all imageio_ffmpeg --collect-all soundcard --collect-all sounddevice --collect-all pedalboard --collect-all _sounddevice_data --hidden-import qrcode --hidden-import pythoncom --hidden-import pywintypes \
             --hidden-import win32com --hidden-import win32com.client \
             --hidden-import win32gui --hidden-import win32con \
-            --collect-submodules win32com --collect-all ffpyplayer \
+            --collect-submodules win32com --collect-all ffpyplayer --hidden-import native_vst3_bridge \
             display_control.py
+          cp build/native-vst3/bin/Release/tanghaldeck_vst3_host.exe dist/DisplayControl/_internal/tanghaldeck_vst3_host.exe
           cp README.md dist/DisplayControl/README.md
           cp RELEASE_NOTES.md dist/DisplayControl/RELEASE_NOTES.md
           cp icon.ico dist/DisplayControl/icon.ico
