@@ -8,6 +8,8 @@ on:
       - "vst_host.py"
       - "mixer_view.py"
       - "tests/test_vst_host.py"
+      - "build_exe.bat"
+      - ".github/workflows/release.yml"
       - ".github/workflows/native-vst3-host.yml"
   push:
     branches:
@@ -18,6 +20,8 @@ on:
       - "vst_host.py"
       - "mixer_view.py"
       - "tests/test_vst_host.py"
+      - "build_exe.bat"
+      - ".github/workflows/release.yml"
       - ".github/workflows/native-vst3-host.yml"
 
 jobs:
