@@ -9,6 +9,9 @@ and runs as a separate Windows process from the Python/Qt application.
 - Enumerate audio-effect classes in the bundle.
 - Instantiate the first audio-effect component.
 - Verify that the component exposes the VST3 audio processor interface.
+- Run an initial 512-sample, 48 kHz stereo processing block with `--process-test`.
+
+The process test currently supports plugins whose first audio input and output buses are stereo. It is a processing smoke test, not a real-time audio bridge to the TanghalDeck mixer. It does not yet implement shared-memory IPC, variable channel layouts, parameter automation, or a plugin editor.
 
 This is a loading/initialization smoke test only. Real-time audio processing,
 shared-memory transport, plugin parameter control, editor windows, and crash
