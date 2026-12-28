@@ -149,5 +149,40 @@ class NativeVSTChainTests(unittest.TestCase):
         self.assertFalse(chain.plugins[0]["enabled"])
         self.assertTrue(any("processing bypassed" in error for error in chain.errors))
 
+
+    def test_native_plugin_with_unsupported_bus_layout_is_closed_and_disabled(self):
+        class SurroundBridge(FakeNativeBridge):
+            def __init__(self, exe, path, rate):
+                super().__init__(exe, path, rate)
+                self.channels = 6
+
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = SurroundBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Surround.vst3", "enabled": True}], "host.exe"
+            )
+
+        plugin = chain.plugins[0]
+        self.assertFalse(plugin["enabled"])
+        self.assertIsNone(plugin["bridge"])
+        self.assertTrue(any("6-channel" in error for error in chain.errors))
+
+    def test_native_disabled_plugin_is_not_started(self):
+        class ShouldNotStartBridge:
+            def __init__(self, *_args):
+                raise AssertionError("disabled plugin must not be launched")
+
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = ShouldNotStartBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Disabled.vst3", "enabled": False}], "host.exe"
+            )
+
+        self.assertFalse(chain.plugins[0]["enabled"])
+        self.assertIsNone(chain.plugins[0]["bridge"])
+        self.assertEqual(chain.errors, [])
+
 if __name__ == "__main__":
     unittest.main()
