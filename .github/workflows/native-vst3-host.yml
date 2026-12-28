@@ -11,6 +11,11 @@ on:
       - "camera_live.py"
       - "tests/test_native_vst3_protocol.py"
       - "tests/test_vst_host.py"
+      - "tests/test_audio_engine.py"
+      - "tests/test_diagnostics.py"
+      - "tests/test_remote_access_control.py"
+      - "tests/test_remote_ui.py"
+      - "tests/test_stability_batch*.py"
       - "build_exe.bat"
       - ".github/workflows/release.yml"
       - ".github/workflows/native-vst3-host.yml"
@@ -71,6 +76,10 @@ jobs:
       - name: Install application build dependencies
         shell: pwsh
         run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Run complete regression suite
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
 
       - name: Package TanghalDeck with native VST3 host
         shell: pwsh
