@@ -14,7 +14,7 @@ on:
 
 jobs:
   build-native-host:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - name: Checkout TanghalDeck
         uses: actions/checkout@v4
