@@ -64,5 +64,61 @@ class VSTChainTests(unittest.TestCase):
         self.assertTrue(any("processing bypassed" in error for error in chain.errors))
 
 
+
+class FakeNativeBridge:
+    def __init__(self, _exe, _path, _rate):
+        self.channels = 2
+        self.calls = []
+        self.closed = False
+
+    def process_block(self, audio):
+        self.calls.append(len(audio))
+        return audio * 0.5
+
+    def close(self):
+        self.closed = True
+
+
+class NativeVSTChainTests(unittest.TestCase):
+    def test_native_chain_splits_1024_frame_capture_into_supported_blocks(self):
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = FakeNativeBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Fake.vst3", "enabled": True}], "host.exe"
+            )
+        source = np.ones((1024, 2), dtype=np.float32)
+
+        output = chain.process(source)
+
+        np.testing.assert_allclose(output, 0.5)
+        self.assertEqual(chain.plugins[0]["bridge"].calls, [512, 512])
+        chain.close()
+        self.assertIsNone(chain.plugins[0]["bridge"])
+
+    def test_factory_keeps_pedalboard_fallback_when_native_host_is_missing(self):
+        with patch.object(vst_host, "find_native_host", return_value=None):
+            chain = vst_host.create_chain([{"path": "Fake.vst3"}])
+        self.assertIsInstance(chain, vst_host.VSTChain)
+
+    def test_native_plugin_failure_bypasses_and_preserves_dry_audio(self):
+        class BrokenBridge(FakeNativeBridge):
+            def process_block(self, audio):
+                raise TimeoutError("simulated timeout")
+
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = BrokenBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Fake.vst3", "enabled": True}], "host.exe"
+            )
+        source = np.full((128, 2), 0.25, dtype=np.float32)
+
+        output = chain.process(source)
+
+        np.testing.assert_array_equal(output, source)
+        self.assertFalse(chain.plugins[0]["enabled"])
+        self.assertTrue(any("processing bypassed" in error for error in chain.errors))
+
 if __name__ == "__main__":
     unittest.main()
