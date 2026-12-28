@@ -80,6 +80,39 @@ class FakeNativeBridge:
 
 
 class NativeVSTChainTests(unittest.TestCase):
+    def test_reconnect_transfers_vst_chain_and_signature_to_replacement_channel(self):
+        from vst_host import transfer_channel_vst_chain
+
+        class ChannelStub:
+            def __init__(self, chain=None, signature=None):
+                self._vst_lock = threading.RLock()
+                self.vst_chain = chain
+                self._vst_signature = signature
+
+        chain = object()
+        old = ChannelStub(chain, ("plugin-a",))
+        replacement = ChannelStub()
+
+        moved = transfer_channel_vst_chain(old, replacement)
+
+        self.assertTrue(moved)
+        self.assertIsNone(old.vst_chain)
+        self.assertIsNone(old._vst_signature)
+        self.assertIs(replacement.vst_chain, chain)
+        self.assertEqual(replacement._vst_signature, ("plugin-a",))
+
+    def test_reconnect_without_vst_chain_is_safe(self):
+        from vst_host import transfer_channel_vst_chain
+
+        class ChannelStub:
+            def __init__(self):
+                self._vst_lock = threading.RLock()
+                self.vst_chain = None
+
+        old, replacement = ChannelStub(), ChannelStub()
+        self.assertFalse(transfer_channel_vst_chain(old, replacement))
+        self.assertIsNone(replacement.vst_chain)
+
     def test_channel_chain_replacement_waits_for_active_processing(self):
         import threading
         import time

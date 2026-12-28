@@ -19,6 +19,23 @@ def replace_channel_vst_chain(channel, chain):
             previous.close()
 
 
+def transfer_channel_vst_chain(source, target):
+    """Move a live VST chain to a replacement channel without racing audio processing."""
+    with source._vst_lock:
+        chain = source.vst_chain
+        signature = getattr(source, "_vst_signature", None)
+        source.vst_chain = None
+        if hasattr(source, "_vst_signature"):
+            source._vst_signature = None
+    with target._vst_lock:
+        previous = target.vst_chain
+        target.vst_chain = chain
+        target._vst_signature = signature
+        if previous is not None and previous is not chain and hasattr(previous, "close"):
+            previous.close()
+    return chain is not None
+
+
 def find_native_host():
     """Locate the separately-built host in a source checkout or PyInstaller app."""
     roots = [Path(__file__).resolve().parent]

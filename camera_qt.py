@@ -2903,6 +2903,10 @@ class Studio(Window):
                     setattr(replacement, attr, getattr(old, attr, getattr(replacement, attr)))
                 replacement.pick = old.pick
                 replacement.rig, replacement.send = old.rig, getattr(old, "send", 0.0)
+                # Keep the configured VST chain when a physical device returns;
+                # moving it under the channel locks avoids closing a host still in use.
+                from vst_host import transfer_channel_vst_chain
+                transfer_channel_vst_chain(old, replacement)
                 self.mixer.set_channel(key, replacement)
                 item["channel"] = replacement
 
