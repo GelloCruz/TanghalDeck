@@ -2114,6 +2114,14 @@ class Studio(Window):
         pair.currentIndexChanged.connect(lambda _i, k=key, box=pair: setattr(self.mixer.channels[k], "pick", box.currentData()))
         column.addWidget(pair)
         pair.setVisible(index is None)
+        split = QPushButton("Split L / R")
+        split.setToolTip(
+            "Create one mono mixer strip per exposed input channel. "
+            "For a stereo master mix, pan the sources separately at the hardware mixer first."
+        )
+        split.clicked.connect(lambda _=False, k=key: self.split_inputs(k))
+        split.setVisible(False)
+        column.addWidget(split)
         readout = QLabel("0 dB", alignment=Qt.AlignCenter)
         meter = Meter(f"device/{name}")
         fader = QSlider(Qt.Vertical)
@@ -2190,7 +2198,7 @@ class Studio(Window):
         remove.clicked.connect(lambda _=False, k=key: self.remove_universal_audio_input(k))
         self.strips_layout.insertWidget(self.strips_layout.indexOf(self.trim_panel), panel)
         self.dynamic_audio_strips[key] = {"device": device, "index": index, "name": name, "channel": channel, "panel": panel, "meter": meter, "short": short,
-                                          "pair": pair, "use": use, "amp": amp, "fader": fader, "pan": pan, "mute": mute, "solo": solo}
+                                          "pair": pair, "split": split, "use": use, "amp": amp, "fader": fader, "pan": pan, "mute": mute, "solo": solo}
         wanted = self.cfg.setdefault("universal_audio_inputs", [])
         if device not in wanted:
             wanted.append(device)
@@ -2218,10 +2226,16 @@ class Studio(Window):
         item["panel"].deleteLater()
 
     def split_inputs(self, key):
-        """A device with more than two inputs gets one strip for each of them."""
-        item = self.dynamic_audio_strips.pop(key)
+        """Create one independently controllable mono strip for each exposed input channel."""
+        item = self.dynamic_audio_strips.get(key)
+        if not item or item.get("index") is not None:
+            return
         device, source = item["device"], item["channel"]
-        count = source.count
+        count = int(getattr(source, "count", 0) or 0)
+        if count < 2:
+            self.status.setText(f"{device}: only {count or 'no'} input channel(s) detected; cannot split yet.")
+            return
+        self.dynamic_audio_strips.pop(key, None)
         with self.mixer.channel_lock:           # taken out of the mix, but it keeps recording
             self.mixer.channels.pop(key, None)
         self.extras.pop(key, None)
@@ -2306,6 +2320,8 @@ class Studio(Window):
             if item["index"] is None and ch.count > 2:
                 self.split_inputs(key)
                 continue
+            if item["index"] is None:
+                item["split"].setVisible(ch.count >= 2 and item["device"] not in self.split_sources)
             if item["index"] is None and ch.count:
                 self.remember_inputs(item["device"], 2)
             source = self.split_sources.get(item["device"], ch)
