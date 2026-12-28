@@ -60,6 +60,58 @@ class NativeVST3ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exited unexpectedly.*17"):
             host.process_block(np.zeros((128, 2), dtype=np.float32))
 
+    def test_close_waits_for_host_exit_before_releasing_ipc_resources(self):
+        from unittest.mock import Mock
+        import subprocess
+
+        events = []
+        class Mapping:
+            def close(self):
+                events.append("mapping-close")
+
+        class OrderedProcess:
+            def poll(self):
+                return None
+            def wait(self, timeout):
+                events.append("process-wait")
+                return 0
+
+        host = self.make_uninitialized_bridge()
+        host._kernel = Mock()
+        host._kernel.SetEvent.side_effect = lambda _handle: events.append("stop-signal")
+        host._kernel.CloseHandle.side_effect = lambda _handle: events.append("handle-close")
+        host._stop = object()
+        host._input = object()
+        host._output = object()
+        host._mapping = Mapping()
+        host.process = OrderedProcess()
+
+        host.close()
+
+        self.assertEqual(events[0], "stop-signal")
+        self.assertEqual(events[1], "process-wait")
+        self.assertEqual(events[2], "mapping-close")
+        self.assertEqual(events.count("handle-close"), 3)
+        self.assertIsNone(host._mapping)
+        self.assertIsNone(host._stop)
+        self.assertIsNone(host._input)
+        self.assertIsNone(host._output)
+
+    def test_close_is_safe_to_call_more_than_once(self):
+        from unittest.mock import Mock
+
+        host = self.make_uninitialized_bridge()
+        host._kernel = Mock()
+        host._stop = host._input = host._output = None
+        host._mapping = None
+        host.process = None
+
+        host.close()
+        host.close()
+
+        host._kernel.CloseHandle.assert_not_called()
+        host._kernel.SetEvent.assert_not_called()
+
     def test_close_kills_host_if_graceful_shutdown_and_terminate_fail(self):
         from unittest.mock import Mock
         import subprocess

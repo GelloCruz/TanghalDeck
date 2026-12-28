@@ -128,29 +128,38 @@ class NativeVST3Bridge:
         ).copy().reshape(frames, self.channels)
 
     def close(self):
-        if getattr(self, "_stop", None):
-            self._kernel.SetEvent(self._stop)
-        if getattr(self, "_mapping", None):
-            self._mapping.close()
-            self._mapping = None
-        for name in ("_input", "_output", "_stop"):
-            handle = getattr(self, name, None)
-            if handle:
-                self._kernel.CloseHandle(handle)
-                setattr(self, name, None)
+        """Stop the host before releasing IPC resources it may still be using."""
         process = getattr(self, "process", None)
-        if process and process.poll() is None:
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.terminate()
+        try:
+            stop = getattr(self, "_stop", None)
+            if stop:
+                self._kernel.SetEvent(stop)
+            if process and process.poll() is None:
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    # A plugin can hang during shutdown; do not leave its host
-                    # process orphaned after the IPC handles have been closed.
-                    process.kill()
-                    process.wait(timeout=2)
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+        finally:
+            # Keep the mapping and event handles alive until the child exits;
+            # otherwise a slow shutdown can race against its final IPC access.
+            mapping = getattr(self, "_mapping", None)
+            if mapping is not None:
+                try:
+                    mapping.close()
+                finally:
+                    self._mapping = None
+            for name in ("_input", "_output", "_stop"):
+                handle = getattr(self, name, None)
+                if handle:
+                    try:
+                        self._kernel.CloseHandle(handle)
+                    finally:
+                        setattr(self, name, None)
 
     def __enter__(self):
         return self
