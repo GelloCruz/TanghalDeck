@@ -28,6 +28,7 @@ add_subdirectory("${VST3_SDK_ROOT_NORMALIZED}" "${CMAKE_BINARY_DIR}/steinberg-vs
 
 add_executable(tanghaldeck_vst3_host
     src/main.cpp
+    src/ipc_server.cpp
     # Steinberg's sample AudioHost compiles this hosting helper directly.
     "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/vst/hosting/plugprovider.cpp"
     # The Windows dynamic-module loader is compiled by SDK sample hosts.
