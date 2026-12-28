@@ -1,3 +1,4 @@
+#include "ipc_server.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/hosting/plugprovider.h"
@@ -185,6 +186,9 @@ int runPlugin(const std::filesystem::path& pluginPath, bool runProcessTest)
 
 int main(int argc, char* argv[])
 {
+    if (argc == 4 && std::string(argv[1]) == "--serve")
+        return runIpcServer(std::filesystem::path(argv[2]), argv[3]);
+
     if (argc != 3) {
         printUsage();
         return 1;
