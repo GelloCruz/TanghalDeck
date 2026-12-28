@@ -36,6 +36,7 @@ class NativeVST3Chain:
     def __init__(self, entries, executable, sample_rate=48000):
         from native_vst3_bridge import NativeVST3Bridge
         self.sample_rate = int(sample_rate)
+        self.executable = str(executable)
         self._lock = threading.RLock()
         self.plugins, self.errors = [], []
         for item in entries or ():
@@ -43,7 +44,8 @@ class NativeVST3Chain:
             enabled = bool(item.get("enabled", True)) if isinstance(item, dict) else True
             if not path:
                 continue
-            plugin = {"path": path, "enabled": enabled, "bridge": None}
+            plugin = {"path": path, "enabled": enabled, "configured_enabled": enabled,
+                      "failed": False, "bridge": None}
             if enabled:
                 try:
                     plugin["bridge"] = NativeVST3Bridge(executable, path, self.sample_rate)
@@ -58,6 +60,7 @@ class NativeVST3Chain:
                         plugin["bridge"].close()
                     plugin["bridge"] = None
                     plugin["enabled"] = False
+                    plugin["failed"] = True
                     self.errors.append(f"{path}: native load failed ({exc})")
             self.plugins.append(plugin)
 
@@ -91,13 +94,47 @@ class NativeVST3Chain:
                     audio = output
                 except Exception as exc:
                     item["enabled"] = False
+                    item["failed"] = True
                     try:
                         bridge.close()
                     except Exception:
                         pass
                     item["bridge"] = None
-                    self.errors.append(f"{item['path']}: processing bypassed ({exc})")
+                    self.errors.append(f"{item['path']}: processing bypassed ({exc}); dry signal retained")
             return audio
+
+    def retry_failed_plugins(self):
+        """Restart failed native plugin processes from the mixer/UI thread."""
+        from native_vst3_bridge import NativeVST3Bridge
+        recovered, failures = 0, []
+        with self._lock:
+            for item in self.plugins:
+                if not item.get("failed") or not item.get("configured_enabled"):
+                    continue
+                bridge = None
+                try:
+                    bridge = NativeVST3Bridge(self.executable, item["path"], self.sample_rate)
+                    if bridge.channels not in (1, 2):
+                        raise ValueError(
+                            f"Plugin bus is {bridge.channels}-channel; mixer strips support mono or stereo."
+                        )
+                    item["bridge"] = bridge
+                    item["channels"] = bridge.channels
+                    item["enabled"] = True
+                    item["failed"] = False
+                    recovered += 1
+                except Exception as exc:
+                    if bridge is not None:
+                        try:
+                            bridge.close()
+                        except Exception:
+                            pass
+                    item["bridge"] = None
+                    item["enabled"] = False
+                    item["failed"] = True
+                    failures.append(f"{item['path']}: retry failed ({exc})")
+            self.errors.extend(failures)
+        return recovered, failures
 
     def close(self):
         with self._lock:

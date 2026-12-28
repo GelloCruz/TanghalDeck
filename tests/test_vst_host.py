@@ -164,6 +164,45 @@ class NativeVSTChainTests(unittest.TestCase):
             chain = vst_host.create_chain([{"path": "Fake.vst3"}])
         self.assertIsInstance(chain, vst_host.VSTChain)
 
+    def test_native_failed_plugin_can_be_restarted_without_rebuilding_chain(self):
+        class FlakyBridge(FakeNativeBridge):
+            starts = 0
+            def __init__(self, exe, path, rate):
+                super().__init__(exe, path, rate)
+                type(self).starts += 1
+            def process_block(self, audio):
+                if type(self).starts == 1:
+                    raise RuntimeError("simulated host crash")
+                return audio * 0.5
+
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = FlakyBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Recover.vst3", "enabled": True}], "host.exe"
+            )
+            source = np.full((64, 2), 0.4, dtype=np.float32)
+            np.testing.assert_array_equal(chain.process(source), source)
+            recovered, failures = chain.retry_failed_plugins()
+            self.assertEqual((recovered, failures), (1, []))
+            np.testing.assert_allclose(chain.process(source), 0.2)
+            self.assertTrue(chain.plugins[0]["enabled"])
+            self.assertFalse(chain.plugins[0]["failed"])
+            chain.close()
+
+    def test_retry_skips_user_disabled_plugins(self):
+        class ShouldNotStartBridge:
+            def __init__(self, *_args):
+                raise AssertionError("disabled plugin must not be relaunched")
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = ShouldNotStartBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Off.vst3", "enabled": False}], "host.exe"
+            )
+            self.assertEqual(chain.retry_failed_plugins(), (0, []))
+            chain.close()
+
     def test_native_plugin_failure_bypasses_and_preserves_dry_audio(self):
         class BrokenBridge(FakeNativeBridge):
             def process_block(self, audio):

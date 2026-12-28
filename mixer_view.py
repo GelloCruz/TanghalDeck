@@ -718,10 +718,30 @@ def install(studio, header, strips):
         actions = QHBoxLayout()
         add = QPushButton("Add VST3 Folder…")
         remove = QPushButton("Remove Selected")
+        retry = QPushButton("Retry Failed")
+        retry.setToolTip("Restart failed VST3 plugin hosts without restarting TanghalDeck")
+
+        def retry_failed():
+            channel = studio.mixer.channels.get(key)
+            chain = getattr(channel, "vst_chain", None)
+            retry_method = getattr(chain, "retry_failed_plugins", None)
+            if not callable(retry_method):
+                QMessageBox.information(dialog, "VST3 Recovery", "No recoverable native VST3 failures on this channel.")
+                return
+            recovered, failures = retry_method()
+            if recovered:
+                QMessageBox.information(dialog, "VST3 Recovery", f"Recovered {recovered} plugin(s).")
+            elif failures:
+                QMessageBox.warning(dialog, "VST3 Recovery", "\\n".join(failures[:8]))
+            else:
+                QMessageBox.information(dialog, "VST3 Recovery", "No failed enabled plugins to retry.")
+
+        retry.clicked.connect(retry_failed)
         add.clicked.connect(add_plugin)
         remove.clicked.connect(remove_plugin)
         actions.addWidget(add)
         actions.addWidget(remove)
+        actions.addWidget(retry)
         actions.addStretch(1)
         layout.addLayout(actions)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
