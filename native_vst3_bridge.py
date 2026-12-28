@@ -32,25 +32,34 @@ class NativeVST3Bridge:
         self.prefix = "Local\\TanghalDeckVST3_" + self.id
         self.timeout_ms = int(timeout_ms)
         self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel.OpenEventW.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p]
         self._kernel.OpenEventW.restype = ctypes.c_void_p
+        self._kernel.OpenFileMappingW.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p]
         self._kernel.OpenFileMappingW.restype = ctypes.c_void_p
         self._kernel.SetEvent.argtypes = [ctypes.c_void_p]
         self._kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
         self._kernel.CloseHandle.argtypes = [ctypes.c_void_p]
         self.process = subprocess.Popen(
             [str(executable), "--serve", str(plugin_path), self.id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self._mapping = None
-        self._input = self._open_event("_input")
-        self._output = self._open_event("_output")
-        self._stop = self._open_event("_stop")
+        self._input = self._output = self._stop = None
         try:
+            self._input = self._open_event("_input")
+            self._output = self._open_event("_output")
+            self._stop = self._open_event("_stop")
             self._mapping = mmap.mmap(-1, _BLOCK_BYTES, tagname=self.prefix + "_mem")
-            magic, version = struct.unpack_from("<2I", self._mapping, 0)
-            if magic != _MAGIC or version != _VERSION:
-                raise RuntimeError("Native VST3 host returned an invalid shared-memory header.")
+            deadline = time.monotonic() + self.timeout_ms / 1000
+            while time.monotonic() < deadline:
+                magic, version = struct.unpack_from("<2I", self._mapping, 0)
+                if magic == _MAGIC and version == _VERSION:
+                    break
+                if self.process.poll() is not None:
+                    raise RuntimeError("Native VST3 host exited during shared-memory initialization.")
+                time.sleep(0.005)
+            else:
+                raise TimeoutError("Native VST3 shared-memory initialization timed out.")
         except Exception:
             self.close()
             raise
