@@ -33,7 +33,7 @@ add_executable(tanghaldeck_vst3_host
 )
 
 target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
-target_link_libraries(tanghaldeck_vst3_host PRIVATE sdk_hosting sdk_common base pluginterfaces)
+target_link_libraries(tanghaldeck_vst3_host PRIVATE sdk sdk_hosting sdk_common base pluginterfaces)
 
 if(MSVC)
     target_compile_options(tanghaldeck_vst3_host PRIVATE /W4 /permissive-)
