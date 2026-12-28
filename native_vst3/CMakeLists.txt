@@ -5,9 +5,17 @@ if(NOT WIN32)
     message(FATAL_ERROR "The TanghalDeck native VST3 host is currently Windows-only.")
 endif()
 
-if(NOT DEFINED VST3_SDK_ROOT OR NOT EXISTS "${VST3_SDK_ROOT}/CMakeLists.txt")
+if(NOT DEFINED VST3_SDK_ROOT)
     message(FATAL_ERROR
         "Set VST3_SDK_ROOT to a recursively-cloned Steinberg vst3sdk directory.")
+endif()
+
+# Normalize Windows backslashes before using the path in CMake source arguments.
+file(TO_CMAKE_PATH "${VST3_SDK_ROOT}" VST3_SDK_ROOT_NORMALIZED)
+
+if(NOT EXISTS "${VST3_SDK_ROOT_NORMALIZED}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "VST3_SDK_ROOT does not point to a valid Steinberg vst3sdk directory: ${VST3_SDK_ROOT_NORMALIZED}")
 endif()
 
 # Build only the SDK libraries needed by our host. The SDK's example plug-ins,
@@ -16,12 +24,12 @@ set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
 
-add_subdirectory("${VST3_SDK_ROOT}" "${CMAKE_BINARY_DIR}/steinberg-vst3sdk")
+add_subdirectory("${VST3_SDK_ROOT_NORMALIZED}" "${CMAKE_BINARY_DIR}/steinberg-vst3sdk")
 
 add_executable(tanghaldeck_vst3_host
     src/main.cpp
     # Steinberg's sample AudioHost compiles this hosting helper directly.
-    "${VST3_SDK_ROOT}/public.sdk/source/vst/hosting/plugprovider.cpp"
+    "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/vst/hosting/plugprovider.cpp"
 )
 
 target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
