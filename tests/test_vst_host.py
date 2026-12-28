@@ -96,6 +96,35 @@ class NativeVSTChainTests(unittest.TestCase):
         chain.close()
         self.assertIsNone(chain.plugins[0]["bridge"])
 
+
+    def test_native_mono_plugin_is_adapted_to_stereo_mixer_strip(self):
+        class MonoBridge(FakeNativeBridge):
+            def __init__(self, exe, path, rate):
+                super().__init__(exe, path, rate)
+                self.channels = 1
+                self.received_shapes = []
+
+            def process_block(self, audio):
+                self.received_shapes.append(audio.shape)
+                return audio * 0.5
+
+        bridge_module = types.ModuleType("native_vst3_bridge")
+        bridge_module.NativeVST3Bridge = MonoBridge
+        with patch.dict(sys.modules, {"native_vst3_bridge": bridge_module}):
+            chain = vst_host.NativeVST3Chain(
+                [{"path": "Mono.vst3", "enabled": True}], "host.exe"
+            )
+        source = np.column_stack((
+            np.full(128, 0.2, dtype=np.float32),
+            np.full(128, 0.6, dtype=np.float32),
+        ))
+
+        output = chain.process(source)
+
+        np.testing.assert_allclose(output, 0.2)
+        self.assertEqual(chain.plugins[0]["bridge"].received_shapes, [(128, 1)])
+        chain.close()
+
     def test_factory_keeps_pedalboard_fallback_when_native_host_is_missing(self):
         with patch.object(vst_host, "find_native_host", return_value=None):
             chain = vst_host.create_chain([{"path": "Fake.vst3"}])
