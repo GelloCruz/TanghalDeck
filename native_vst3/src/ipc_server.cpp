@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace Steinberg;
@@ -26,7 +27,7 @@ std::wstring widen(const std::string& value)
 {
     if (value.empty()) return {};
     const int size = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
-    std::wstring result(static_cast<std::size_t>(size), L'\0');
+    std::wstring result(static_cast<std::size_t>(size), L'\\0');
     MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, result.data(), size);
     if (!result.empty()) result.pop_back();
     return result;
@@ -69,14 +70,21 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
 
     BusInfo inputInfo{}, outputInfo{};
     if (component->getBusInfo(MediaTypes::kAudio, BusDirections::kInput, 0, inputInfo) != kResultOk ||
-        component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, 0, outputInfo) != kResultOk ||
-        inputInfo.channelCount != 2 || outputInfo.channelCount != 2) {
-        std::cerr << "ERROR: Initial IPC host requires a stereo first input and output bus.\n";
+        component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, 0, outputInfo) != kResultOk) {
+        std::cerr << "ERROR: Could not read the plugin's first audio bus layout.\n";
+        return 5;
+    }
+    const auto channels = static_cast<std::uint32_t>(inputInfo.channelCount);
+    if (channels == 0 || channels > TanghalDeck::VST3IPC::kMaxChannels ||
+        outputInfo.channelCount != inputInfo.channelCount) {
+        std::cerr << "ERROR: First input/output buses must have the same 1-"
+                  << TanghalDeck::VST3IPC::kMaxChannels << " channel count (input="
+                  << inputInfo.channelCount << ", output=" << outputInfo.channelCount << ").\n";
         return 5;
     }
     if (component->activateBus(MediaTypes::kAudio, BusDirections::kInput, 0, true) != kResultOk ||
         component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, 0, true) != kResultOk) {
-        std::cerr << "ERROR: Could not activate stereo audio buses.\n";
+        std::cerr << "ERROR: Could not activate plugin audio buses.\n";
         return 6;
     }
 
@@ -123,22 +131,24 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
     std::memset(shared, 0, sizeof(*shared));
     shared->magic = TanghalDeck::VST3IPC::kMagic;
     shared->version = TanghalDeck::VST3IPC::kVersion;
-    shared->channels = 2;
+    shared->channels = channels;
     shared->sampleRate = 48000;
-    std::cout << "IPC_READY: " << id << std::endl;
+    std::cout << "IPC_READY: " << id << " channels=" << channels << std::endl;
 
-    float inputLeft[TanghalDeck::VST3IPC::kMaxFrames]{};
-    float inputRight[TanghalDeck::VST3IPC::kMaxFrames]{};
-    float outputLeft[TanghalDeck::VST3IPC::kMaxFrames]{};
-    float outputRight[TanghalDeck::VST3IPC::kMaxFrames]{};
-    float* inputChannels[] = {inputLeft, inputRight};
-    float* outputChannels[] = {outputLeft, outputRight};
+    std::vector<std::vector<float>> inputStorage(channels, std::vector<float>(TanghalDeck::VST3IPC::kMaxFrames));
+    std::vector<std::vector<float>> outputStorage(channels, std::vector<float>(TanghalDeck::VST3IPC::kMaxFrames));
+    std::vector<float*> inputPointers(channels);
+    std::vector<float*> outputPointers(channels);
+    for (std::uint32_t channel = 0; channel < channels; ++channel) {
+        inputPointers[channel] = inputStorage[channel].data();
+        outputPointers[channel] = outputStorage[channel].data();
+    }
     AudioBusBuffers inputBus{};
-    inputBus.numChannels = 2;
-    inputBus.channelBuffers32 = inputChannels;
+    inputBus.numChannels = static_cast<int32>(channels);
+    inputBus.channelBuffers32 = inputPointers.data();
     AudioBusBuffers outputBus{};
-    outputBus.numChannels = 2;
-    outputBus.channelBuffers32 = outputChannels;
+    outputBus.numChannels = static_cast<int32>(channels);
+    outputBus.channelBuffers32 = outputPointers.data();
     ProcessData data{};
     data.processMode = ProcessModes::kRealtime;
     data.symbolicSampleSize = SymbolicSampleSizes::kSample32;
@@ -148,8 +158,7 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
     data.outputs = &outputBus;
 
     HANDLE waits[] = {stopEvent, inputEvent};
-    bool running = true;
-    while (running) {
+    while (true) {
         const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
         if (wait == WAIT_OBJECT_0) break;
         if (wait != WAIT_OBJECT_0 + 1) {
@@ -159,7 +168,8 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
         const auto frames = shared->frames;
         if (shared->magic != TanghalDeck::VST3IPC::kMagic ||
             shared->version != TanghalDeck::VST3IPC::kVersion ||
-            frames == 0 || frames > TanghalDeck::VST3IPC::kMaxFrames) {
+            shared->channels != channels || frames == 0 ||
+            frames > TanghalDeck::VST3IPC::kMaxFrames) {
             shared->state = 3;
             std::strncpy(shared->error, "Invalid shared audio block header.", sizeof(shared->error) - 1);
             SetEvent(outputEvent);
@@ -167,8 +177,9 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
         }
         data.numSamples = static_cast<int32>(frames);
         for (std::uint32_t frame = 0; frame < frames; ++frame) {
-            inputLeft[frame] = shared->input[frame * 2];
-            inputRight[frame] = shared->input[frame * 2 + 1];
+            for (std::uint32_t channel = 0; channel < channels; ++channel) {
+                inputStorage[channel][frame] = shared->input[frame * channels + channel];
+            }
         }
         const auto result = processor->process(data);
         if (result != kResultOk) {
@@ -176,8 +187,9 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
             std::strncpy(shared->error, "VST3 process() returned failure.", sizeof(shared->error) - 1);
         } else {
             for (std::uint32_t frame = 0; frame < frames; ++frame) {
-                shared->output[frame * 2] = outputLeft[frame];
-                shared->output[frame * 2 + 1] = outputRight[frame];
+                for (std::uint32_t channel = 0; channel < channels; ++channel) {
+                    shared->output[frame * channels + channel] = outputStorage[channel][frame];
+                }
             }
             shared->state = 2;
         }
