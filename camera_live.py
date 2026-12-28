@@ -252,6 +252,7 @@ class Channel:
         self._lp_high = None
         self._gate_gain = 1.0
         self._comp_gain = 1.0
+        self.vst_chain = None
         self.thread = None
         self._stop_event = threading.Event()
         self.reconnect_attempts = 0
@@ -312,6 +313,8 @@ class Channel:
                 data = numpy.repeat(data[:, [0 if left > right else 1]], 2, axis=1)
         if self.rig and len(data):
             data = self.rig.process(numpy, data)
+        if self.vst_chain and len(data):
+            data = self.vst_chain.process(data)
         data = self.apply_amp(numpy, data) * self.gain
         # Constant-power style balance control; zero is bit-for-bit neutral.
         pan = max(-1.0, min(1.0, float(self.pan)))
