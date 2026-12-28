@@ -60,6 +60,44 @@ class NativeVST3ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exited unexpectedly.*17"):
             host.process_block(np.zeros((128, 2), dtype=np.float32))
 
+    def test_close_kills_host_if_graceful_shutdown_and_terminate_fail(self):
+        from unittest.mock import Mock
+        import subprocess
+
+        class StuckProcess:
+            def __init__(self):
+                self.wait_calls = 0
+                self.terminated = False
+                self.killed = False
+
+            def poll(self):
+                return None if not self.killed else -9
+
+            def wait(self, timeout):
+                self.wait_calls += 1
+                if self.wait_calls <= 2:
+                    raise subprocess.TimeoutExpired("host", timeout)
+                return -9
+
+            def terminate(self):
+                self.terminated = True
+
+            def kill(self):
+                self.killed = True
+
+        host = self.make_uninitialized_bridge()
+        host._kernel = Mock()
+        host._stop = None
+        host._mapping = None
+        host._input = host._output = None
+        host.process = StuckProcess()
+
+        host.close()
+
+        self.assertTrue(host.process.terminated)
+        self.assertTrue(host.process.killed)
+        self.assertEqual(host.process.wait_calls, 3)
+
     def test_rejects_three_dimensional_audio(self):
         import numpy as np
 

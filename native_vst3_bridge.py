@@ -144,7 +144,13 @@ class NativeVST3Bridge:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 process.terminate()
-                process.wait(timeout=2)
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    # A plugin can hang during shutdown; do not leave its host
+                    # process orphaned after the IPC handles have been closed.
+                    process.kill()
+                    process.wait(timeout=2)
 
     def __enter__(self):
         return self
