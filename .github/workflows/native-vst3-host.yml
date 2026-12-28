@@ -1,0 +1,31 @@
+name: Native VST3 host build
+
+on:
+  pull_request:
+    paths:
+      - "native_vst3/**"
+      - ".github/workflows/native-vst3-host.yml"
+  push:
+    branches:
+      - "feature/native-vst3-host"
+    paths:
+      - "native_vst3/**"
+      - ".github/workflows/native-vst3-host.yml"
+
+jobs:
+  build-native-host:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout TanghalDeck
+        uses: actions/checkout@v4
+
+      - name: Checkout Steinberg VST3 SDK
+        shell: pwsh
+        run: git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
+
+      - name: Configure native host
+        shell: pwsh
+        run: cmake -S native_vst3 -B build/native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=$env:RUNNER_TEMP\vst3sdk"
+
+      - name: Build native host
+        run: cmake --build build/native-vst3 --config Release --parallel
