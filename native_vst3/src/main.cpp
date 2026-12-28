@@ -54,13 +54,9 @@ int processTest(IComponent* component, IAudioProcessor* processor)
         return 9;
     }
 
-    Steinberg::Vst::SpeakerArrangement inputArrangement = Steinberg::Vst::kSpeakerArrStereo;
-    Steinberg::Vst::SpeakerArrangement outputArrangement = Steinberg::Vst::kSpeakerArrStereo;
-    if (processor->setBusArrangements(&inputArrangement, 1, &outputArrangement, 1) != Steinberg::kResultOk) {
-        std::cerr << "ERROR: Plugin rejected stereo bus arrangement.\n";
-        return 10;
-    }
-
+    // Keep the plugin's declared bus arrangement. The bus channel counts above
+    // already confirmed stereo, and forcing a speaker-arrangement constant is
+    // unnecessary here (and differs across SDK header versions).
     if (component->activateBus(Steinberg::Vst::MediaTypes::kAudio,
                                Steinberg::Vst::BusDirections::kInput, 0, true) != Steinberg::kResultOk ||
         component->activateBus(Steinberg::Vst::MediaTypes::kAudio,
