@@ -1,22 +1,28 @@
 # TanghalDeck Native VST3 Host
 
-This is the first native-host milestone. It uses the official Steinberg VST3 SDK
-and runs as a separate Windows process from the Python/Qt application.
+TanghalDeck hosts VST3 audio effects in a separate Windows process using the
+official Steinberg VST3 SDK. The Python mixer adapter communicates with each
+host through a bounded shared-memory audio block and Windows events.
 
-## Current scope
+## Current implementation
 
-- Load a VST3 bundle through Steinberg's hosting module API.
-- Enumerate audio-effect classes in the bundle.
-- Instantiate the first audio-effect component.
-- Verify that the component exposes the VST3 audio processor interface.
-- Run an initial 512-sample, 48 kHz stereo processing block with `--process-test`.
+- Loads the first VST3 audio-effect class in a plugin bundle.
+- Activates the first input and output audio buses.
+- Processes 32-bit float audio at 48 kHz, in blocks of up to 512 frames.
+- Supports mono and stereo plugin buses. Mono effects are adapted to stereo
+  mixer strips by sending a centered mono signal and duplicating the result.
+- Keeps plugin processing out of the mixer output callback by invoking it from
+  the channel capture/processing path.
+- Uses a separate process per plugin, a configurable startup wait, and a short
+  processing timeout. A failed or timed-out plugin is disabled and bypassed so
+  the dry signal can continue.
+- Retains the Pedalboard adapter as a fallback when the native executable is
+  not present.
 
-The process test currently supports plugins whose first audio input and output buses are stereo. The first IPC bridge milestone now adds a separate `--serve` process and a bounded shared-memory stereo block transport (48 kHz, up to 512 frames). `native_vst3_bridge.py` is the Python client. The bridge is not yet connected to the mixer callback; it is a synchronous development transport, not a production low-latency audio engine. Variable channel layouts, parameter automation, and a plugin editor remain future work.
-
-This is a loading/initialization smoke test only. Real-time audio processing,
-shared-memory transport, plugin parameter control, editor windows, and crash
-supervision are later milestones. Do not connect this executable to live audio
-yet.
+The current adapter does not yet provide plugin parameter automation, plugin
+editor windows, MIDI/instrument hosting, or multibus surround routing. The first
+audio input and output buses must have matching mono or stereo channel counts.
+The host is Windows-only.
 
 ## Requirements
 
@@ -42,18 +48,39 @@ cmake -S native_vst3 -B build/native-vst3 -G "Visual Studio 17 2022" -A x64 -DVS
 cmake --build build/native-vst3 --config Release
 ```
 
-## Run the IPC host\n\nStart the Python bridge with the built executable and an installed effect:\n\n```python\nfrom native_vst3_bridge import NativeVST3Bridge\n\nwith NativeVST3Bridge(\n    r"build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe",\n    r"C:\\Program Files\\Common Files\\VST3\\YourEffect.vst3",\n) as host:\n    processed = host.process_block(stereo_audio)  # NumPy float32, stereo\n```\n\nThe first version accepts 1–512 frames per call, stereo float32, 48 kHz. Calls are synchronous and should be made from a test thread, never a real-time audio callback.\n\n## Probe an installed effect
+## Probe an installed effect
 
 ```powershell
 .`build\native-vst3\bin\Release\tanghaldeck_vst3_host.exe` --probe "C:\Program Files\Common Files\VST3\YourEffect.vst3"
 ```
 
-The exact output directory can vary by CMake generator. A successful probe
-prints the effect name and confirms component initialization and the
-IAudioProcessor interface.
+A successful probe prints the effect name and confirms component initialization
+and the `IAudioProcessor` interface.
 
-## Safety
+## Use the IPC bridge
 
-Run third-party plugins only when you trust their source. The separate process
-is the first step toward crash isolation, but the current smoke-test executable
-does not yet implement a supervisor or audio IPC.
+The Python adapter is used by `vst_host.py` when the native executable is
+available. For an isolated manual test:
+
+```python
+from native_vst3_bridge import NativeVST3Bridge
+
+with NativeVST3Bridge(
+    r"build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe",
+    r"C:\\Program Files\\Common Files\\VST3\\YourEffect.vst3",
+) as host:
+    processed = host.process_block(stereo_audio)
+```
+
+Input audio must be a NumPy float32 array with shape `(frames, channels)`,
+where channels matches the plugin's mono or stereo input bus. Each call accepts
+1–512 frames at 48 kHz. Calls are synchronous and should not be made from a
+real-time audio callback.
+
+## Safety and limitations
+
+Third-party VST3 plugins execute in separate processes, which helps isolate a
+plugin crash from the main application. It does not guarantee that every plugin
+is safe, stable, or compatible. Test unfamiliar plugins before using them in a
+live stream. A plugin timeout or processing error disables that plugin and
+returns the unprocessed signal for that effect stage.
