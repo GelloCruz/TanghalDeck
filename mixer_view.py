@@ -801,8 +801,11 @@ def install(studio, header, strips):
                 signature = tuple((str(item.get("path", "")), bool(item.get("enabled", True)))
                                   for item in entries if isinstance(item, dict))
                 if getattr(channel, "_vst_signature", None) != signature:
-                    channel.vst_chain = vst_host.VSTChain(entries) if entries else None
+                    previous = channel.vst_chain
+                    channel.vst_chain = vst_host.create_chain(entries) if entries else None
                     channel._vst_signature = signature
+                    if previous and hasattr(previous, "close"):
+                        previous.close()
 
     # Scene fade
     fade = QDoubleSpinBox()
