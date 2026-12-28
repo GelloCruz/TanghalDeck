@@ -2,7 +2,8 @@
 
 Audio blocks are interleaved float32, frames-first, with 1-8 channels and
 up to 512 frames at 48 kHz. Calls are synchronous and MUST stay off the
-mixer/audio callback thread.
+mixer/audio callback thread. Processing has a short timeout so a failed plugin
+is bypassed quickly instead of stalling capture for multiple seconds.
 """
 import ctypes
 import mmap
@@ -28,7 +29,7 @@ _EVENT_ALL_ACCESS = 0x1F0003
 class NativeVST3Bridge:
     """One isolated VST3 effect process and its bounded shared-memory link."""
 
-    def __init__(self, executable, plugin_path, sample_rate=48000, timeout_ms=2000):
+    def __init__(self, executable, plugin_path, sample_rate=48000, timeout_ms=100):
         if sample_rate != 48000:
             raise ValueError("The native bridge supports 48 kHz only.")
         self.id = uuid.uuid4().hex
