@@ -1,8 +1,8 @@
 """Windows shared-memory client for the isolated TanghalDeck native VST3 host.
 
-The first transport version is deliberately bounded to stereo float32 blocks
-of at most 512 frames at 48 kHz. It is a development bridge, not yet wired
-into the live mixer callback.
+Audio blocks are interleaved float32, frames-first, with 1-8 channels and
+up to 512 frames at 48 kHz. Calls are synchronous and MUST stay off the
+mixer/audio callback thread.
 """
 import ctypes
 import mmap
@@ -13,21 +13,24 @@ import uuid
 
 
 _MAGIC = 0x54445633
-_VERSION = 1
+_VERSION = 2
 _MAX_FRAMES = 512
+_MAX_CHANNELS = 8
 _HEADER = struct.Struct("<6I Q 256s")
-_BLOCK_BYTES = _HEADER.size + (_MAX_FRAMES * 2 * 4 * 2)
+_INPUT_OFFSET = _HEADER.size
+_OUTPUT_OFFSET = _INPUT_OFFSET + _MAX_FRAMES * _MAX_CHANNELS * 4
+_BLOCK_BYTES = _HEADER.size + (_MAX_FRAMES * _MAX_CHANNELS * 4 * 2)
 _WAIT_OBJECT_0 = 0
 _INFINITE = 0xFFFFFFFF
 _EVENT_ALL_ACCESS = 0x1F0003
 
 
 class NativeVST3Bridge:
-    """One isolated VST3 effect process and its single-block shared-memory link."""
+    """One isolated VST3 effect process and its bounded shared-memory link."""
 
     def __init__(self, executable, plugin_path, sample_rate=48000, timeout_ms=2000):
         if sample_rate != 48000:
-            raise ValueError("The first native bridge supports 48 kHz only.")
+            raise ValueError("The native bridge supports 48 kHz only.")
         self.id = uuid.uuid4().hex
         self.prefix = "Local\\TanghalDeckVST3_" + self.id
         self.timeout_ms = int(timeout_ms)
@@ -60,6 +63,12 @@ class NativeVST3Bridge:
                 time.sleep(0.005)
             else:
                 raise TimeoutError("Native VST3 shared-memory initialization timed out.")
+            self.channels = struct.unpack_from("<I", self._mapping, 16)[0]
+            self.sample_rate = struct.unpack_from("<I", self._mapping, 20)[0]
+            if not 1 <= self.channels <= _MAX_CHANNELS:
+                raise RuntimeError(f"Plugin bus has unsupported channel count: {self.channels}.")
+            if self.sample_rate != sample_rate:
+                raise RuntimeError(f"Plugin host negotiated unexpected sample rate: {self.sample_rate}.")
         except Exception:
             self.close()
             raise
@@ -77,18 +86,21 @@ class NativeVST3Bridge:
         raise TimeoutError("Timed out waiting for the native VST3 IPC endpoint.")
 
     def process_block(self, audio):
-        """Process channels-first or frames-first stereo float32 audio; returns frames-first."""
+        """Process frames-first or channels-first float32 audio; returns frames-first."""
         import numpy as np
         array = np.asarray(audio, dtype=np.float32)
         if array.ndim != 2:
-            raise ValueError("Audio must be a two-dimensional stereo array.")
-        if array.shape[0] == 2:
+            raise ValueError("Audio must be a two-dimensional array.")
+        # Preserve channels-first convenience for unambiguous channel/frame shapes.
+        if array.shape[0] == self.channels and array.shape[1] != self.channels:
             array = array.T
-        if array.shape[1] != 2 or not 0 < len(array) <= _MAX_FRAMES:
-            raise ValueError("Expected 1–512 frames of stereo audio.")
+        if array.shape[1] != self.channels or not 0 < len(array) <= _MAX_FRAMES:
+            raise ValueError(
+                f"Expected 1-{_MAX_FRAMES} frames with {self.channels} channel(s); got {array.shape}."
+            )
         frames = len(array)
         flat = np.ascontiguousarray(array).reshape(-1)
-        self._mapping.seek(_HEADER.size)
+        self._mapping.seek(_INPUT_OFFSET)
         self._mapping.write(flat.tobytes())
         struct.pack_into("<I", self._mapping, 12, frames)
         struct.pack_into("<I", self._mapping, 8, 1)
@@ -99,11 +111,12 @@ class NativeVST3Bridge:
             raise TimeoutError("Native VST3 processing timed out.")
         state = struct.unpack_from("<I", self._mapping, 8)[0]
         if state != 2:
-            raw = self._mapping[32:288].split(b"\0", 1)[0]
+            raw = self._mapping[32:288].split(b"\\0", 1)[0]
             raise RuntimeError(raw.decode("utf-8", "replace") or "Native VST3 processing failed.")
-        output_offset = _HEADER.size + (_MAX_FRAMES * 2 * 4)
-        self._mapping.seek(output_offset)
-        return np.frombuffer(self._mapping.read(frames * 2 * 4), dtype=np.float32).copy().reshape(frames, 2)
+        self._mapping.seek(_OUTPUT_OFFSET)
+        return np.frombuffer(
+            self._mapping.read(frames * self.channels * 4), dtype=np.float32
+        ).copy().reshape(frames, self.channels)
 
     def close(self):
         if getattr(self, "_stop", None):
