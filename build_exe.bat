@@ -19,7 +19,7 @@ if not defined APP_VERSION set "APP_VERSION=1.1.5"
 if errorlevel 1 goto notk
 
 echo.
-echo [1/4] Installing build tools and packages...
+echo [1/5] Installing build tools and packages...
 %PY% -m pip install --upgrade pip
 %PY% -m pip install mss pillow pywin32 ffpyplayer imageio-ffmpeg numpy "soundcard>=0.4.4" "sounddevice>=0.5.1" pedalboard>=0.9.17 PySide6 cyndilib==0.1.4 pyinstaller
 if errorlevel 1 goto pipfail
@@ -31,17 +31,17 @@ where git >nul 2>nul
 if errorlevel 1 goto skipnative
 where cmake >nul 2>nul
 if errorlevel 1 goto skipnative
-if not exist "%TEMP%\\TanghalDeck-vst3sdk\\CMakeLists.txt" (
-  if exist "%TEMP%\\TanghalDeck-vst3sdk" rmdir /s /q "%TEMP%\\TanghalDeck-vst3sdk"
-  git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "%TEMP%\\TanghalDeck-vst3sdk"
+if not exist "%TEMP%\TanghalDeck-vst3sdk\CMakeLists.txt" (
+  if exist "%TEMP%\TanghalDeck-vst3sdk" rmdir /s /q "%TEMP%\TanghalDeck-vst3sdk"
+  git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "%TEMP%\TanghalDeck-vst3sdk"
   if errorlevel 1 goto skipnative
 )
-cmake -S native_vst3 -B build\\native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=%TEMP%\\TanghalDeck-vst3sdk"
+cmake -S native_vst3 -B build\native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=%TEMP%\TanghalDeck-vst3sdk"
 if errorlevel 1 goto skipnative
-cmake --build build\\native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
+cmake --build build\native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
 if errorlevel 1 goto skipnative
-if exist "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" copy /y "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" "%TEMP%\\TanghalDeck_native_host.exe" >nul
-if exist "%TEMP%\\TanghalDeck_native_host.exe" set "NATIVE_HOST=%TEMP%\\TanghalDeck_native_host.exe"
+if exist "build\native-vst3\bin\Release\tanghaldeck_vst3_host.exe" copy /y "build\native-vst3\bin\Release\tanghaldeck_vst3_host.exe" "%TEMP%\TanghalDeck_native_host.exe" >nul
+if exist "%TEMP%\TanghalDeck_native_host.exe" set "NATIVE_HOST=%TEMP%\TanghalDeck_native_host.exe"
 if not defined NATIVE_HOST goto skipnative
 echo Native VST3 host built successfully.
 goto native_done
@@ -60,7 +60,7 @@ if exist dist rmdir /s /q dist
   --collect-submodules win32com --collect-all ffpyplayer --hidden-import native_vst3_bridge ^
   display_control.py
 if errorlevel 1 goto buildfail
-if defined NATIVE_HOST copy /y "%NATIVE_HOST%" "dist\\DisplayControl\\_internal\\tanghaldeck_vst3_host.exe" >nul
+if defined NATIVE_HOST copy /y "%NATIVE_HOST%" "dist\DisplayControl\_internal\tanghaldeck_vst3_host.exe" >nul
 if exist undertaker_entrance.mp3 copy /y undertaker_entrance.mp3 "dist\DisplayControl\undertaker_entrance.mp3" >nul
 copy /y README.md "dist\DisplayControl\README.md" >nul
 copy /y RELEASE_NOTES.md "dist\DisplayControl\RELEASE_NOTES.md" >nul
