@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - "native_vst3/**"
+      - "native_vst3_bridge.py"
       - ".github/workflows/native-vst3-host.yml"
   push:
     branches:
       - "feature/native-vst3-host"
     paths:
       - "native_vst3/**"
+      - "native_vst3_bridge.py"
       - ".github/workflows/native-vst3-host.yml"
 
 jobs:
@@ -23,7 +25,10 @@ jobs:
         shell: pwsh
         run: git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
 
-      - name: Check Python bridge syntax\n        run: python -m py_compile native_vst3_bridge.py\n\n      - name: Configure native host
+      - name: Check Python bridge syntax
+        run: python -m py_compile native_vst3_bridge.py
+
+      - name: Configure native host
         shell: pwsh
         run: cmake -S native_vst3 -B build/native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=$env:RUNNER_TEMP\vst3sdk"
 
