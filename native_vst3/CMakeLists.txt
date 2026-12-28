@@ -26,9 +26,19 @@ set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${VST3_SDK_ROOT_NORMALIZED}" "${CMAKE_BINARY_DIR}/steinberg-vst3sdk")
 
+# Compile the IPC server as a separate target so the build log and linker
+# explicitly include its implementation rather than relying on a source-list
+# entry in the executable target.
+add_library(tanghaldeck_vst3_ipc STATIC
+    src/ipc_server.cpp
+)
+target_compile_features(tanghaldeck_vst3_ipc PRIVATE cxx_std_17)
+target_link_libraries(tanghaldeck_vst3_ipc
+    PUBLIC sdk sdk_hosting sdk_common base pluginterfaces
+)
+
 add_executable(tanghaldeck_vst3_host
     src/main.cpp
-    src/ipc_server.cpp
     # Steinberg's sample AudioHost compiles this hosting helper directly.
     "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/vst/hosting/plugprovider.cpp"
     # The Windows dynamic-module loader is compiled by SDK sample hosts.
@@ -36,7 +46,9 @@ add_executable(tanghaldeck_vst3_host
 )
 
 target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
-target_link_libraries(tanghaldeck_vst3_host PRIVATE sdk sdk_hosting sdk_common base pluginterfaces)
+target_link_libraries(tanghaldeck_vst3_host PRIVATE
+    tanghaldeck_vst3_ipc sdk sdk_hosting sdk_common base pluginterfaces
+)
 
 if(MSVC)
     target_compile_options(tanghaldeck_vst3_host PRIVATE /W4 /permissive-)
