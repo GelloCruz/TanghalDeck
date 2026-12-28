@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.25)
+project(TanghalDeckNativeVST3 LANGUAGES C CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "The TanghalDeck native VST3 host is currently Windows-only.")
+endif()
+
+if(NOT DEFINED VST3_SDK_ROOT OR NOT EXISTS "${VST3_SDK_ROOT}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "Set VST3_SDK_ROOT to a recursively-cloned Steinberg vst3sdk directory.")
+endif()
+
+# Build only the SDK libraries needed by our host. The SDK's example plug-ins,
+# hosting examples, and VSTGUI are not required by this project.
+set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
+
+add_subdirectory("${VST3_SDK_ROOT}" "${CMAKE_BINARY_DIR}/steinberg-vst3sdk")
+
+add_executable(tanghaldeck_vst3_host
+    src/main.cpp
+)
+
+target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
+target_link_libraries(tanghaldeck_vst3_host PRIVATE sdk_hosting sdk_common base pluginterfaces)
+
+if(MSVC)
+    target_compile_options(tanghaldeck_vst3_host PRIVATE /W4 /permissive-)
+endif()
+
+set_target_properties(tanghaldeck_vst3_host PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
