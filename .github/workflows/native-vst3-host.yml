@@ -61,3 +61,35 @@ jobs:
       - name: Build native host
         shell: pwsh
         run: cmake --build build/native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
+
+      - name: Install application build dependencies
+        shell: pwsh
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Package TanghalDeck with native VST3 host
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name DisplayControl --icon icon.ico --collect-all cyndilib --collect-all imageio_ffmpeg --collect-all soundcard --collect-all sounddevice --collect-all pedalboard --collect-all _sounddevice_data --hidden-import qrcode --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com --hidden-import win32com.client --hidden-import win32gui --hidden-import win32con --collect-submodules win32com --collect-all ffpyplayer --hidden-import native_vst3_bridge display_control.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item build/native-vst3/bin/Release/tanghaldeck_vst3_host.exe dist/DisplayControl/_internal/tanghaldeck_vst3_host.exe
+          Copy-Item README.md dist/DisplayControl/README.md
+          Copy-Item RELEASE_NOTES.md dist/DisplayControl/RELEASE_NOTES.md
+          Copy-Item icon.ico dist/DisplayControl/icon.ico
+          Copy-Item bibles dist/DisplayControl/_internal/bibles -Recurse -Force
+          if (-not (Test-Path "dist/DisplayControl/_internal/tanghaldeck_vst3_host.exe")) { throw "Native host missing from packaged application." }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe"
+          & $iscc "/DAppVersion=0.0.0-ci" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "installer_output/TanghalDeck_Setup.exe")) { throw "Installer executable was not produced." }
+
+      - name: Upload installer verification artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TanghalDeck-Windows-Installer-Test
+          path: |
+            installer_output/TanghalDeck_Setup.exe
