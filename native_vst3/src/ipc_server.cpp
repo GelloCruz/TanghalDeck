@@ -127,8 +127,12 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
     shared->sampleRate = 48000;
     std::cout << "IPC_READY: " << id << std::endl;
 
-    float* inputChannels[] = {shared->input, shared->input + TanghalDeck::VST3IPC::kMaxFrames};
-    float* outputChannels[] = {shared->output, shared->output + TanghalDeck::VST3IPC::kMaxFrames};
+    float inputLeft[TanghalDeck::VST3IPC::kMaxFrames]{};
+    float inputRight[TanghalDeck::VST3IPC::kMaxFrames]{};
+    float outputLeft[TanghalDeck::VST3IPC::kMaxFrames]{};
+    float outputRight[TanghalDeck::VST3IPC::kMaxFrames]{};
+    float* inputChannels[] = {inputLeft, inputRight};
+    float* outputChannels[] = {outputLeft, outputRight};
     AudioBusBuffers inputBus{};
     inputBus.numChannels = 2;
     inputBus.channelBuffers32 = inputChannels;
@@ -162,11 +166,19 @@ int serve(const std::filesystem::path& pluginPath, const std::string& id)
             continue;
         }
         data.numSamples = static_cast<int32>(frames);
+        for (std::uint32_t frame = 0; frame < frames; ++frame) {
+            inputLeft[frame] = shared->input[frame * 2];
+            inputRight[frame] = shared->input[frame * 2 + 1];
+        }
         const auto result = processor->process(data);
         if (result != kResultOk) {
             shared->state = 3;
             std::strncpy(shared->error, "VST3 process() returned failure.", sizeof(shared->error) - 1);
         } else {
+            for (std::uint32_t frame = 0; frame < frames; ++frame) {
+                shared->output[frame * 2] = outputLeft[frame];
+                shared->output[frame * 2 + 1] = outputRight[frame];
+            }
             shared->state = 2;
         }
         SetEvent(outputEvent);
