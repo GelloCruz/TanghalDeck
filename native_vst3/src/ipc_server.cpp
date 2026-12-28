@@ -27,7 +27,7 @@ std::wstring widen(const std::string& value)
 {
     if (value.empty()) return {};
     const int size = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
-    std::wstring result(static_cast<std::size_t>(size), L'\\0');
+    std::wstring result(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, result.data(), size);
     if (!result.empty()) result.pop_back();
     return result;
