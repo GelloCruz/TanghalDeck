@@ -20,6 +20,8 @@ add_subdirectory("${VST3_SDK_ROOT}" "${CMAKE_BINARY_DIR}/steinberg-vst3sdk")
 
 add_executable(tanghaldeck_vst3_host
     src/main.cpp
+    # Steinberg's sample AudioHost compiles this hosting helper directly.
+    "${VST3_SDK_ROOT}/public.sdk/source/vst/hosting/plugprovider.cpp"
 )
 
 target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
