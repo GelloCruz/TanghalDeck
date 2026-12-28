@@ -5,6 +5,9 @@ on:
     paths:
       - "native_vst3/**"
       - "native_vst3_bridge.py"
+      - "vst_host.py"
+      - "mixer_view.py"
+      - "tests/test_vst_host.py"
       - ".github/workflows/native-vst3-host.yml"
   push:
     branches:
@@ -12,6 +15,9 @@ on:
     paths:
       - "native_vst3/**"
       - "native_vst3_bridge.py"
+      - "vst_host.py"
+      - "mixer_view.py"
+      - "tests/test_vst_host.py"
       - ".github/workflows/native-vst3-host.yml"
 
 jobs:
@@ -26,10 +32,10 @@ jobs:
         run: git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
 
       - name: Check Python bridge syntax
-        run: python -m py_compile native_vst3_bridge.py
+        run: python -m py_compile native_vst3_bridge.py vst_host.py mixer_view.py
 
       - name: Test native IPC protocol layout
-        run: python -m unittest discover -s tests -p "test_native_vst3*.py" -v
+        run: python -m unittest discover -s tests -p "test_native_vst3*.py" -v\n          python -m unittest discover -s tests -p "test_vst_host.py" -v
 
       - name: Verify native IPC source files
         shell: pwsh
