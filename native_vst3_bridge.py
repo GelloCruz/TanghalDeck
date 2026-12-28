@@ -111,7 +111,7 @@ class NativeVST3Bridge:
             raise TimeoutError("Native VST3 processing timed out.")
         state = struct.unpack_from("<I", self._mapping, 8)[0]
         if state != 2:
-            raw = self._mapping[32:288].split(b"\\0", 1)[0]
+            raw = self._mapping[32:288].split(b"\0", 1)[0]
             raise RuntimeError(raw.decode("utf-8", "replace") or "Native VST3 processing failed.")
         self._mapping.seek(_OUTPUT_OFFSET)
         return np.frombuffer(
