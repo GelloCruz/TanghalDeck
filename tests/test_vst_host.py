@@ -1,5 +1,6 @@
 """Focused tests for the VST3 chain adapter; no real plugin is required."""
 import sys
+import threading
 import types
 import unittest
 from unittest.mock import patch
