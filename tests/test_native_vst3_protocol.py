@@ -48,6 +48,18 @@ class NativeVST3ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected 1-512 frames"):
             host.process_block(np.zeros((0, 2), dtype=np.float32))
 
+    def test_detects_native_host_exit_before_accessing_ipc(self):
+        import numpy as np
+
+        class ExitedProcess:
+            def poll(self):
+                return 17
+
+        host = self.make_uninitialized_bridge()
+        host.process = ExitedProcess()
+        with self.assertRaisesRegex(RuntimeError, "exited unexpectedly.*17"):
+            host.process_block(np.zeros((128, 2), dtype=np.float32))
+
     def test_rejects_three_dimensional_audio(self):
         import numpy as np
 

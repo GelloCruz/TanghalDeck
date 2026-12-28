@@ -100,6 +100,13 @@ class NativeVST3Bridge:
             raise ValueError(
                 f"Expected 1-{_MAX_FRAMES} frames with {self.channels} channel(s); got {array.shape}."
             )
+        process = getattr(self, "process", None)
+        if process is not None:
+            exit_code = process.poll()
+            if exit_code is not None:
+                raise RuntimeError(
+                    f"Native VST3 host exited unexpectedly (exit code {exit_code})."
+                )
         frames = len(array)
         flat = np.ascontiguousarray(array).reshape(-1)
         self._mapping.seek(_INPUT_OFFSET)
