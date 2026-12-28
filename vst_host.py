@@ -10,6 +10,15 @@ import threading
 import numpy as np
 
 
+def replace_channel_vst_chain(channel, chain):
+    """Atomically replace a channel's VST chain and retire the previous chain."""
+    with channel._vst_lock:
+        previous = channel.vst_chain
+        channel.vst_chain = chain
+        if previous is not None and previous is not chain and hasattr(previous, "close"):
+            previous.close()
+
+
 def find_native_host():
     """Locate the separately-built host in a source checkout or PyInstaller app."""
     roots = [Path(__file__).resolve().parent]

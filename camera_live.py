@@ -269,11 +269,8 @@ class Channel:
 
     def set_vst_chain(self, chain):
         """Swap effect chains only between capture blocks; safely retire the old chain."""
-        with self._vst_lock:
-            previous = self.vst_chain
-            self.vst_chain = chain
-            if previous is not None and previous is not chain and hasattr(previous, "close"):
-                previous.close()
+        from vst_host import replace_channel_vst_chain
+        replace_channel_vst_chain(self, chain)
 
     def take(self, numpy, data):
         self.heard_at = time.monotonic()

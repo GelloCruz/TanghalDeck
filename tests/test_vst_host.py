@@ -83,16 +83,21 @@ class NativeVSTChainTests(unittest.TestCase):
     def test_channel_chain_replacement_waits_for_active_processing(self):
         import threading
         import time
-        import camera_live
-
         class Chain:
             def __init__(self):
                 self.closed = False
             def close(self):
                 self.closed = True
 
-        channel = camera_live.Channel.__new__(camera_live.Channel)
-        channel._vst_lock = threading.RLock()
+        class ChannelStub:
+            def __init__(self):
+                self._vst_lock = threading.RLock()
+                self.vst_chain = None
+
+            def set_vst_chain(self, chain):
+                vst_host.replace_channel_vst_chain(self, chain)
+
+        channel = ChannelStub()
         old_chain, new_chain = Chain(), Chain()
         channel.vst_chain = old_chain
         entered = threading.Event()
