@@ -43,7 +43,7 @@ int probePlugin(const std::filesystem::path& pluginPath)
 
     bool foundAudioEffect = false;
     for (const auto& info : classes) {
-        if (info.category() != Steinberg::Vst::kVstAudioEffectClass)
+        if (info.category() != "Audio Module Class")
             continue;
 
         foundAudioEffect = true;
