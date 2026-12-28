@@ -1,14 +1,105 @@
-"""Lightweight VST3 effect hosting for TanghalDeck mixer channels.
+"""VST3 effect chains for TanghalDeck mixer channels.
 
-Plugins are loaded on the UI thread and processed on each channel's capture
-thread. Audio buffers use pedalboard's channels-first float32 convention.
+The native Steinberg host is preferred when its executable is present. It runs
+as a separate process; calls are made by Channel's capture worker, never by the
+mixer's timed output thread. Pedalboard remains the development fallback.
 """
+import os
+from pathlib import Path
 import threading
 import numpy as np
 
 
+def find_native_host():
+    """Locate the separately-built host in a source checkout or PyInstaller app."""
+    roots = [Path(__file__).resolve().parent]
+    frozen = getattr(__import__("sys"), "_MEIPASS", None)
+    if frozen:
+        roots.insert(0, Path(frozen))
+    candidates = []
+    for root in roots:
+        candidates.extend((
+            root / "native_vst3" / "bin" / "Release" / "tanghaldeck_vst3_host.exe",
+            root / "native_vst3" / "bin" / "tanghaldeck_vst3_host.exe",
+            root / "build" / "native-vst3" / "bin" / "Release" / "tanghaldeck_vst3_host.exe",
+        ))
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+class NativeVST3Chain:
+    """One isolated native host per effect, serialized on the channel capture thread."""
+
+    def __init__(self, entries, executable, sample_rate=48000):
+        from native_vst3_bridge import NativeVST3Bridge
+        self.sample_rate = int(sample_rate)
+        self._lock = threading.RLock()
+        self.plugins, self.errors = [], []
+        for item in entries or ():
+            path = str(item.get("path", "") if isinstance(item, dict) else item).strip()
+            enabled = bool(item.get("enabled", True)) if isinstance(item, dict) else True
+            if not path:
+                continue
+            plugin = {"path": path, "enabled": enabled, "bridge": None}
+            if enabled:
+                try:
+                    plugin["bridge"] = NativeVST3Bridge(executable, path, self.sample_rate)
+                    if plugin["bridge"].channels != 2:
+                        raise ValueError(
+                            f"Plugin bus is {plugin['bridge'].channels}-channel; mixer strips currently require stereo."
+                        )
+                except Exception as exc:
+                    if plugin["bridge"] is not None:
+                        plugin["bridge"].close()
+                    plugin["bridge"] = None
+                    plugin["enabled"] = False
+                    self.errors.append(f"{path}: native load failed ({exc})")
+            self.plugins.append(plugin)
+
+    def process(self, data):
+        """Process a stereo frames-first block in <=512-frame IPC slices."""
+        if data is None or not len(data):
+            return data
+        with self._lock:
+            audio = np.asarray(data, dtype=np.float32).copy()
+            for item in self.plugins:
+                bridge = item.get("bridge")
+                if not item["enabled"] or bridge is None:
+                    continue
+                try:
+                    output = np.empty_like(audio)
+                    for start in range(0, len(audio), 512):
+                        end = min(len(audio), start + 512)
+                        output[start:end] = bridge.process_block(audio[start:end])
+                    if output.shape != audio.shape or not np.isfinite(output).all():
+                        raise ValueError("Plugin returned invalid audio samples.")
+                    audio = output
+                except Exception as exc:
+                    item["enabled"] = False
+                    try:
+                        bridge.close()
+                    except Exception:
+                        pass
+                    item["bridge"] = None
+                    self.errors.append(f"{item['path']}: processing bypassed ({exc})")
+            return audio
+
+    def close(self):
+        with self._lock:
+            for item in self.plugins:
+                bridge = item.get("bridge")
+                if bridge is not None:
+                    try:
+                        bridge.close()
+                    except Exception:
+                        pass
+                    item["bridge"] = None
+
+
 class VSTChain:
-    """A thread-safe, ordered chain of VST3 effects for one mixer channel."""
+    """Pedalboard fallback for one mixer channel."""
 
     def __init__(self, entries=(), sample_rate=48000):
         self.sample_rate = int(sample_rate)
@@ -25,9 +116,7 @@ class VSTChain:
             with self._lock:
                 self.plugins = []
             return
-
-        loaded = []
-        errors = []
+        loaded, errors = [], []
         for item in entries or ():
             path = str(item.get("path", "") if isinstance(item, dict) else item).strip()
             enabled = bool(item.get("enabled", True)) if isinstance(item, dict) else True
@@ -41,11 +130,9 @@ class VSTChain:
             except Exception as exc:
                 errors.append(f"{path}: {exc}")
         with self._lock:
-            self.plugins = loaded
-            self.errors = errors
+            self.plugins, self.errors = loaded, errors
 
     def process(self, data):
-        """Process one stereo block; bypass a plugin that raises instead of dropping audio."""
         if data is None or not len(data):
             return data
         with self._lock:
@@ -56,14 +143,27 @@ class VSTChain:
                 if not item["enabled"]:
                     continue
                 try:
-                    wet = item["plugin"].process(audio, self.sample_rate, reset=False)
-                    wet = np.asarray(wet, dtype=np.float32)
+                    wet = np.asarray(item["plugin"].process(audio, self.sample_rate, reset=False), dtype=np.float32)
                     if wet.ndim == 1:
                         wet = wet.reshape(1, -1)
-                    if wet.ndim != 2 or wet.shape[0] != 2 or wet.shape[1] != audio.shape[1]:
+                    if wet.ndim != 2 or wet.shape != audio.shape:
                         raise ValueError(f"Plugin returned an unsupported audio shape: {wet.shape}")
                     audio = wet
                 except Exception as exc:
                     item["enabled"] = False
                     self.errors.append(f"{item['path']}: processing bypassed ({exc})")
             return np.asarray(audio.T, dtype=np.float32)
+
+    def close(self):
+        return None
+
+
+def create_chain(entries, sample_rate=48000):
+    """Prefer native VST3 hosting when built; otherwise retain existing behavior."""
+    entries = [dict(item) for item in (entries or ()) if isinstance(item, dict) and item.get("path")]
+    if not entries:
+        return None
+    executable = find_native_host()
+    if executable:
+        return NativeVST3Chain(entries, executable, sample_rate)
+    return VSTChain(entries, sample_rate)
