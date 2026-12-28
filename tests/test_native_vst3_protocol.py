@@ -38,8 +38,22 @@ class NativeVST3ProtocolTests(unittest.TestCase):
         import numpy as np
 
         host = self.make_uninitialized_bridge(channels=2)
-        with self.assertRaisesRegex(ValueError, "Expected 1-512 frames"):
+        with self.assertRaisesRegex(ValueError, "2 channel"):
             host.process_block(np.zeros((128, 1), dtype=np.float32))
+
+    def test_rejects_empty_audio_blocks(self):
+        import numpy as np
+
+        host = self.make_uninitialized_bridge()
+        with self.assertRaisesRegex(ValueError, "Expected 1-512 frames"):
+            host.process_block(np.zeros((0, 2), dtype=np.float32))
+
+    def test_rejects_three_dimensional_audio(self):
+        import numpy as np
+
+        host = self.make_uninitialized_bridge()
+        with self.assertRaisesRegex(ValueError, "two-dimensional"):
+            host.process_block(np.zeros((32, 2, 1), dtype=np.float32))
 
 
 if __name__ == "__main__":
