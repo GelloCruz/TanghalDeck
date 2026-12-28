@@ -29,12 +29,13 @@ _EVENT_ALL_ACCESS = 0x1F0003
 class NativeVST3Bridge:
     """One isolated VST3 effect process and its bounded shared-memory link."""
 
-    def __init__(self, executable, plugin_path, sample_rate=48000, timeout_ms=100):
+    def __init__(self, executable, plugin_path, sample_rate=48000, timeout_ms=100, startup_timeout_ms=5000):
         if sample_rate != 48000:
             raise ValueError("The native bridge supports 48 kHz only.")
         self.id = uuid.uuid4().hex
         self.prefix = "Local\\TanghalDeckVST3_" + self.id
-        self.timeout_ms = int(timeout_ms)
+        self.timeout_ms = max(25, int(timeout_ms))
+        self.startup_timeout_ms = max(1000, int(startup_timeout_ms))
         self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self._kernel.OpenEventW.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p]
         self._kernel.OpenEventW.restype = ctypes.c_void_p
@@ -54,7 +55,7 @@ class NativeVST3Bridge:
             self._output = self._open_event("_output")
             self._stop = self._open_event("_stop")
             self._mapping = mmap.mmap(-1, _BLOCK_BYTES, tagname=self.prefix + "_mem")
-            deadline = time.monotonic() + self.timeout_ms / 1000
+            deadline = time.monotonic() + self.startup_timeout_ms / 1000
             while time.monotonic() < deadline:
                 magic, version = struct.unpack_from("<2I", self._mapping, 0)
                 if magic == _MAGIC and version == _VERSION:
@@ -75,7 +76,7 @@ class NativeVST3Bridge:
             raise
 
     def _open_event(self, suffix):
-        deadline = time.monotonic() + self.timeout_ms / 1000
+        deadline = time.monotonic() + self.startup_timeout_ms / 1000
         name = self.prefix + suffix
         while time.monotonic() < deadline:
             handle = self._kernel.OpenEventW(_EVENT_ALL_ACCESS, False, name)
