@@ -19,6 +19,7 @@ def find_native_host():
     candidates = []
     for root in roots:
         candidates.extend((
+            root / "tanghaldeck_vst3_host.exe",
             root / "native_vst3" / "bin" / "Release" / "tanghaldeck_vst3_host.exe",
             root / "native_vst3" / "bin" / "tanghaldeck_vst3_host.exe",
             root / "build" / "native-vst3" / "bin" / "Release" / "tanghaldeck_vst3_host.exe",
