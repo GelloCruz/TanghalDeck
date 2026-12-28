@@ -40,7 +40,8 @@ cmake -S native_vst3 -B build\\native-vst3 -G "Visual Studio 17 2022" -A x64 "-D
 if errorlevel 1 goto skipnative
 cmake --build build\\native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
 if errorlevel 1 goto skipnative
-if exist "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" set "NATIVE_HOST=build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe"
+if exist "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" copy /y "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" "%TEMP%\\TanghalDeck_native_host.exe" >nul
+if exist "%TEMP%\\TanghalDeck_native_host.exe" set "NATIVE_HOST=%TEMP%\\TanghalDeck_native_host.exe"
 if not defined NATIVE_HOST goto skipnative
 echo Native VST3 host built successfully.
 goto native_done
