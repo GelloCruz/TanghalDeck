@@ -45,7 +45,7 @@ jobs:
         run: python -m py_compile native_vst3_bridge.py vst_host.py mixer_view.py camera_qt.py camera_live.py
 
       - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip numpy
+        run: python -m pip install --upgrade pip numpy pillow
 
       - name: Test native IPC protocol layout
         run: |
