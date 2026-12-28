@@ -2217,6 +2217,8 @@ class Studio(Window):
                 if its["device"] == device:
                     self.drop_strip(other, self.dynamic_audio_strips.pop(other))
         self.cfg["universal_audio_inputs"] = [n for n in self.cfg.get("universal_audio_inputs", []) if n != device]
+        self.cfg["split_audio_inputs"] = [n for n in self.cfg.get("split_audio_inputs", []) if n != device]
+        self.save_audio_input_settings()
 
     def drop_strip(self, key, item):
         self.mixer.remove_channel(key)
@@ -2243,8 +2245,12 @@ class Studio(Window):
         item["panel"].hide()
         item["panel"].deleteLater()
         self.split_sources[device] = source
+        split_devices = self.cfg.setdefault("split_audio_inputs", [])
+        if device not in split_devices:
+            split_devices.append(device)
         self.add_input_strips(device, source, range(count))
         self.status.setText(f"{device}: {count} inputs, one strip each.")
+        self.save_audio_input_settings()
 
     def add_input_strips(self, device, source, indexes):
         for index in indexes:
@@ -2252,6 +2258,13 @@ class Studio(Window):
         source.feeds = [(its["index"], its["channel"]) for its in self.dynamic_audio_strips.values()
                         if its["device"] == device]
         self.remember_inputs(device, source.count)
+
+    def save_audio_input_settings(self):
+        """Persist device routing choices without waiting for the general settings timer."""
+        try:
+            safe_store.write_text(self.data / "camera_settings.json", json.dumps(self.cfg, indent=2))
+        except (OSError, TypeError, ValueError) as exc:
+            self.status.setText(f"Audio input settings could not be saved: {exc}")
 
     def remember_inputs(self, device, count):
         """The most inputs seen on a device. Anything above this is new."""
@@ -2317,7 +2330,10 @@ class Studio(Window):
             ch = self.mixer.channels.get(key)
             if not ch:
                 continue
-            if item["index"] is None and ch.count > 2:
+            if item["index"] is None and (
+                ch.count > 2 or
+                (ch.count >= 2 and item["device"] in self.cfg.get("split_audio_inputs", []))
+            ):
                 self.split_inputs(key)
                 continue
             if item["index"] is None:
