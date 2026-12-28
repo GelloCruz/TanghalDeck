@@ -25,16 +25,41 @@ echo [1/4] Installing build tools and packages...
 if errorlevel 1 goto pipfail
 
 echo.
-echo [2/4] Building DisplayControl.exe (a few minutes)...
+echo [2/4] Building native VST3 host (optional)...
+set "NATIVE_HOST="
+where git >nul 2>nul
+if errorlevel 1 goto skipnative
+where cmake >nul 2>nul
+if errorlevel 1 goto skipnative
+if not exist "%TEMP%\\TanghalDeck-vst3sdk\\CMakeLists.txt" (
+  if exist "%TEMP%\\TanghalDeck-vst3sdk" rmdir /s /q "%TEMP%\\TanghalDeck-vst3sdk"
+  git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "%TEMP%\\TanghalDeck-vst3sdk"
+  if errorlevel 1 goto skipnative
+)
+cmake -S native_vst3 -B build\\native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=%TEMP%\\TanghalDeck-vst3sdk"
+if errorlevel 1 goto skipnative
+cmake --build build\\native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
+if errorlevel 1 goto skipnative
+if exist "build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe" set "NATIVE_HOST=build\\native-vst3\\bin\\Release\\tanghaldeck_vst3_host.exe"
+if not defined NATIVE_HOST goto skipnative
+echo Native VST3 host built successfully.
+goto native_done
+:skipnative
+echo WARNING: Native VST3 host could not be built. The app will retain Pedalboard fallback.
+:native_done
+
+echo.
+echo [3/4] Building DisplayControl.exe (a few minutes)...
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 %PY% -m PyInstaller --noconfirm --clean --onedir --windowed --name DisplayControl --icon icon.ico ^
   --collect-all cyndilib --collect-all imageio_ffmpeg --collect-all soundcard --collect-all sounddevice --collect-all pedalboard --collect-all _sounddevice_data --hidden-import pythoncom --hidden-import pywintypes ^
   --hidden-import win32com --hidden-import win32com.client ^
   --hidden-import win32gui --hidden-import win32con ^
-  --collect-submodules win32com --collect-all ffpyplayer ^
+  --collect-submodules win32com --collect-all ffpyplayer --hidden-import native_vst3_bridge ^
   display_control.py
 if errorlevel 1 goto buildfail
+if defined NATIVE_HOST copy /y "%NATIVE_HOST%" "dist\\DisplayControl\\_internal\\tanghaldeck_vst3_host.exe" >nul
 if exist undertaker_entrance.mp3 copy /y undertaker_entrance.mp3 "dist\DisplayControl\undertaker_entrance.mp3" >nul
 copy /y README.md "dist\DisplayControl\README.md" >nul
 copy /y RELEASE_NOTES.md "dist\DisplayControl\RELEASE_NOTES.md" >nul
@@ -42,11 +67,11 @@ copy /y icon.ico "dist\DisplayControl\icon.ico" >nul
 xcopy /e /i /y bibles "dist\DisplayControl\_internal\bibles" >nul
 
 echo.
-echo [3/4] Making the portable zip...
+echo [4/5] Making the portable zip...
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\DisplayControl\*' -DestinationPath 'TanghalDeck_Portable.zip' -Force"
 
 echo.
-echo [4/4] Making the installer (Inno Setup)...
+echo [5/5] Making the installer (Inno Setup)...
 set "ISCC="
 if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
