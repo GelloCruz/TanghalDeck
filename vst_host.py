@@ -1,7 +1,7 @@
-"""VST3 effect-chain adapter for TanghalDeck mixer channels.
+"""Lightweight VST3 effect hosting for TanghalDeck mixer channels.
 
-This initial adapter uses Pedalboard. Plugin processing currently occurs on
-its channel capture thread; test unknown third-party plugins before live use.
+Plugins are loaded on the UI thread and processed on each channel's capture
+thread. Audio buffers use pedalboard's channels-first float32 convention.
 """
 import threading
 import numpy as np
@@ -35,7 +35,7 @@ class VSTChain:
                 continue
             try:
                 plugin = load_plugin(path)
-                if getattr(plugin, "is_instrument", False):
+                if not getattr(plugin, "is_effect", False):
                     raise ValueError("This VST3 is an instrument, not an audio effect.")
                 loaded.append({"path": path, "enabled": enabled, "plugin": plugin})
             except Exception as exc:
