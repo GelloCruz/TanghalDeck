@@ -30,6 +30,8 @@ add_executable(tanghaldeck_vst3_host
     src/main.cpp
     # Steinberg's sample AudioHost compiles this hosting helper directly.
     "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/vst/hosting/plugprovider.cpp"
+    # The Windows dynamic-module loader is compiled by SDK sample hosts.
+    "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/vst/hosting/module_win32.cpp"
 )
 
 target_compile_features(tanghaldeck_vst3_host PRIVATE cxx_std_17)
