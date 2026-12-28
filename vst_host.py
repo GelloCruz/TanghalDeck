@@ -35,6 +35,8 @@ class VSTChain:
                 continue
             try:
                 plugin = load_plugin(path)
+                if not getattr(plugin, "is_effect", False):
+                    raise ValueError("This VST3 is an instrument, not an audio effect.")
                 loaded.append({"path": path, "enabled": enabled, "plugin": plugin})
             except Exception as exc:
                 errors.append(f"{path}: {exc}")
@@ -54,7 +56,7 @@ class VSTChain:
                 if not item["enabled"]:
                     continue
                 try:
-                    wet = item["plugin"].process(audio, self.sample_rate)
+                    wet = item["plugin"].process(audio, self.sample_rate, reset=False)
                     wet = np.asarray(wet, dtype=np.float32)
                     if wet.ndim == 1:
                         wet = wet.reshape(1, -1)
