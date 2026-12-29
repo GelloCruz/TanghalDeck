@@ -16,6 +16,27 @@ _lock = threading.Lock()
 _thread, _names, _open, _error = None, None, 0, ""
 
 
+def _put_latest(blocks, data):
+    """Keep the newest audio block without blocking the ASIO callback."""
+    try:
+        blocks.put_nowait(data)
+        return False
+    except queue.Full:
+        pass
+
+    try:
+        blocks.get_nowait()     # Drop the oldest audio block.
+    except queue.Empty:
+        pass
+
+    try:
+        blocks.put_nowait(data)
+    except queue.Full:
+        pass
+
+    return True
+
+
 def _worker():
     try:
         if os.name == "nt":
@@ -86,10 +107,7 @@ def capture(name, alive, take):
     blocks = queue.Queue(maxsize=16)
 
     def arrived(data, frames, time_info, status):
-        try:
-            blocks.put_nowait(data.copy())
-        except queue.Full:
-            pass                                    # drop rather than fall further behind
+        _put_latest(blocks, data.copy())
 
     def start(sd):
         global _open
