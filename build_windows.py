@@ -6,6 +6,7 @@ Run from the repository root with the project's supported Python version.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,8 @@ ROOT = Path(__file__).resolve().parent
 DIST_ROOT = ROOT / "dist"
 APP_DIST = DIST_ROOT / "DisplayControl"
 PORTABLE_ZIP = ROOT / "TanghalDeck_Portable.zip"
+NATIVE_BUILD = ROOT / "build" / "native-vst3"
+NATIVE_HOST = NATIVE_BUILD / "bin" / "Release" / "tanghaldeck_vst3_host.exe"
 
 COLLECT_ALL = (
     "cyndilib",
@@ -30,6 +33,7 @@ COLLECT_ALL = (
 )
 HIDDEN_IMPORTS = (
     "qrcode",
+    "vst_host", "native_vst3_bridge",
     "universal_audio", "audio_bus_engine",
     "audio_routing", "audio_outputs", "feedback",
     "pythoncom",
@@ -57,6 +61,33 @@ HIDDEN_IMPORTS = (
 def require_file(path: Path) -> None:
     if not path.is_file():
         raise FileNotFoundError(f"Required build input is missing: {path.relative_to(ROOT)}")
+
+
+def build_native_host() -> bool:
+    """Compile the VST3 host when VST3_SDK_ROOT points to the Steinberg SDK.
+
+    Release builds set REQUIRE_VST3_HOST=1 so they cannot ship without it.
+    """
+    sdk = os.environ.get("VST3_SDK_ROOT", "").strip()
+    if not sdk:
+        if os.environ.get("REQUIRE_VST3_HOST") == "1":
+            raise RuntimeError("VST3_SDK_ROOT is not set, so the native VST3 host cannot be built.")
+        print("WARNING: VST3_SDK_ROOT is not set; this build has no native VST3 host.", flush=True)
+        return False
+    print("Building the native VST3 host...", flush=True)
+    subprocess.run(["cmake", "-S", str(ROOT / "native_vst3"), "-B", str(NATIVE_BUILD),
+                    "-G", "Visual Studio 17 2022", "-A", "x64", f"-DVST3_SDK_ROOT={sdk}"],
+                   cwd=ROOT, check=True)
+    subprocess.run(["cmake", "--build", str(NATIVE_BUILD), "--config", "Release",
+                    "--target", "tanghaldeck_vst3_host", "--parallel"], cwd=ROOT, check=True)
+    require_file(NATIVE_HOST)
+    return True
+
+
+def stage_native_host() -> None:
+    internal = APP_DIST / "_internal"      # where vst_host.find_native_host() looks
+    internal.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(NATIVE_HOST, internal / NATIVE_HOST.name)
 
 
 def run_pyinstaller() -> None:
@@ -134,10 +165,13 @@ def main() -> int:
             shutil.rmtree(ROOT / "build")
         if DIST_ROOT.exists():
             shutil.rmtree(DIST_ROOT)
+        has_native_host = build_native_host()     # fail early, before the long app build
         run_pyinstaller()
         if not APP_DIST.is_dir():
             raise RuntimeError("PyInstaller completed but dist/DisplayControl was not created.")
         stage_resources()
+        if has_native_host:
+            stage_native_host()
         make_portable_zip()
         shutil.rmtree(ROOT / "build", ignore_errors=True)   # PyInstaller work files, not needed after a build
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
