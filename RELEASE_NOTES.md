@@ -1,3 +1,16 @@
+# 1.1.35
+
+### Hulma AI Editor
+- New built-in video editor with AI-assisted editing tools.
+
+### VST3 effects
+- Each mixer channel now has a VST button to add its own VST3 effects.
+- Scan for installed plugins, reorder them, and turn them on or off.
+- Adjust plugin controls with sliders. Settings are saved.
+
+### Audio
+- Updated audio engine with separate stream, record, master and monitor mixes.
+
 # 1.1.34
 
 ### Video backgrounds
