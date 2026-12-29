@@ -33,7 +33,7 @@ COLLECT_ALL = (
 )
 HIDDEN_IMPORTS = (
     "qrcode",
-    "vst_host", "native_vst3_bridge",
+    "vst_host", "vst_controls", "native_vst3_bridge",
     "universal_audio", "audio_bus_engine",
     "audio_routing", "audio_outputs", "feedback",
     "pythoncom",

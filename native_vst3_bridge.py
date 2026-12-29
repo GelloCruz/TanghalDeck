@@ -6,6 +6,7 @@ mixer/audio callback thread. Processing has a short timeout so a failed plugin
 is bypassed quickly instead of stalling capture for multiple seconds.
 """
 import ctypes
+import json
 import mmap
 import struct
 import subprocess
@@ -24,6 +25,9 @@ _BLOCK_BYTES = _HEADER.size + (_MAX_FRAMES * _MAX_CHANNELS * 4 * 2)
 _WAIT_OBJECT_0 = 0
 _INFINITE = 0xFFFFFFFF
 _EVENT_ALL_ACCESS = 0x1F0003
+_CONTROL = struct.Struct("<4I")             # command, status, size, sequence
+_CONTROL_CAPACITY = 4 * 1024 * 1024
+_LIST_PARAMETERS, _SET_PARAMETER, _GET_STATE, _SET_STATE = 1, 2, 3, 4
 
 
 class NativeVST3Bridge:
@@ -127,6 +131,53 @@ class NativeVST3Bridge:
             self._mapping.read(frames * self.channels * 4), dtype=np.float32
         ).copy().reshape(frames, self.channels)
 
+    def _open_control(self):
+        """Opened on first use; audio works without it."""
+        if getattr(self, "_control", None) is not None:
+            return
+        self._control_request = self._open_event("_ctlreq")
+        self._control_done = self._open_event("_ctlresp")
+        self._control = mmap.mmap(-1, _CONTROL.size + _CONTROL_CAPACITY, tagname=self.prefix + "_ctl")
+
+    def _call(self, command, payload=b"", timeout_ms=3000):
+        """Send one control request. The caller serializes this with process_block."""
+        if len(payload) > _CONTROL_CAPACITY:
+            raise ValueError("Plugin data is too large.")
+        if self.process.poll() is not None:
+            raise RuntimeError("Native VST3 host is no longer running.")
+        self._open_control()
+        self._sequence = (getattr(self, "_sequence", 0) + 1) & 0xFFFFFFFF
+        block = self._control
+        block[_CONTROL.size:_CONTROL.size + len(payload)] = payload
+        _CONTROL.pack_into(block, 0, command, 0, len(payload), self._sequence)
+        self._kernel.SetEvent(self._control_request)
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            left = max(0, int((deadline - time.monotonic()) * 1000))
+            if self._kernel.WaitForSingleObject(self._control_done, left) != _WAIT_OBJECT_0:
+                raise TimeoutError("The plugin did not answer in time.")
+            _command, status, size, sequence = _CONTROL.unpack_from(block, 0)
+            if status and sequence == self._sequence:
+                break
+        reply = bytes(block[_CONTROL.size:_CONTROL.size + min(size, _CONTROL_CAPACITY)])
+        if status != 1:
+            raise RuntimeError(reply.decode("utf-8", "replace") or "Plugin request failed.")
+        return reply
+
+    def parameters(self):
+        return json.loads(self._call(_LIST_PARAMETERS).decode("utf-8", "replace"))
+
+    def set_parameter(self, parameter_id, value):
+        """Set a normalized 0..1 value and return the plugin's display text."""
+        reply = self._call(_SET_PARAMETER, struct.pack("<Id", int(parameter_id), float(value)))
+        return json.loads(reply.decode("utf-8", "replace"))
+
+    def get_state(self):
+        return self._call(_GET_STATE)
+
+    def set_state(self, state):
+        self._call(_SET_STATE, bytes(state))
+
     def close(self):
         """Stop the host before releasing IPC resources it may still be using."""
         process = getattr(self, "process", None)
@@ -153,7 +204,11 @@ class NativeVST3Bridge:
                     mapping.close()
                 finally:
                     self._mapping = None
-            for name in ("_input", "_output", "_stop"):
+            control = getattr(self, "_control", None)
+            if control is not None:
+                control.close()
+                self._control = None
+            for name in ("_input", "_output", "_stop", "_control_request", "_control_done"):
                 handle = getattr(self, name, None)
                 if handle:
                     try:

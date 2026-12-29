@@ -4,6 +4,7 @@ The native Steinberg host is preferred when its executable is present. It runs
 as a separate process; calls are made by Channel's capture worker, never by the
 mixer's timed output thread. Pedalboard remains the development fallback.
 """
+import base64
 import os
 from pathlib import Path
 import threading
@@ -71,7 +72,8 @@ class NativeVST3Chain:
             if not path:
                 continue
             plugin = {"path": path, "enabled": enabled, "configured_enabled": enabled,
-                      "failed": False, "bridge": None}
+                      "failed": False, "bridge": None,
+                      "state": item.get("state", "") if isinstance(item, dict) else ""}
             if enabled:
                 try:
                     plugin["bridge"] = NativeVST3Bridge(executable, path, self.sample_rate)
@@ -81,6 +83,7 @@ class NativeVST3Chain:
                             "mixer strips support mono or stereo VST3 effects."
                         )
                     plugin["channels"] = plugin["bridge"].channels
+                    self._restore_state(plugin, plugin["bridge"])
                 except Exception as exc:
                     if plugin["bridge"] is not None:
                         plugin["bridge"].close()
@@ -89,6 +92,36 @@ class NativeVST3Chain:
                     plugin["failed"] = True
                     self.errors.append(f"{path}: native load failed ({exc})")
             self.plugins.append(plugin)
+
+    def _restore_state(self, plugin, bridge):
+        """A bad saved state keeps the plugin running with its default settings."""
+        if not plugin.get("state"):
+            return
+        try:
+            bridge.set_state(base64.b64decode(plugin["state"]))
+        except Exception as exc:
+            self.errors.append(f"{plugin['path']}: saved settings not restored ({exc})")
+
+    def _loaded(self, path):
+        for item in self.plugins:
+            if item["path"].casefold() == path.casefold() and item.get("bridge") is not None:
+                return item
+        raise RuntimeError("This plugin is not loaded. Enable it and press OK first.")
+
+    def parameters(self, path):
+        with self._lock:
+            return self._loaded(path)["bridge"].parameters()
+
+    def set_parameter(self, path, parameter_id, value):
+        with self._lock:
+            return self._loaded(path)["bridge"].set_parameter(parameter_id, value)
+
+    def capture_state(self, path):
+        """Return the plugin's current settings as text for the settings file."""
+        with self._lock:
+            item = self._loaded(path)
+            item["state"] = base64.b64encode(item["bridge"].get_state()).decode("ascii")
+            return item["state"]
 
     def process(self, data):
         """Process a stereo frames-first block in <=512-frame IPC slices."""
@@ -146,6 +179,7 @@ class NativeVST3Chain:
                         )
                     item["bridge"] = bridge
                     item["channels"] = bridge.channels
+                    self._restore_state(item, bridge)
                     item["enabled"] = True
                     item["failed"] = False
                     recovered += 1

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDockWidget, QDoubleSpin
 
 import camera_live as cl
 import guitar_rig
+import vst_controls
 import vst_host
 
 KEEP = {"mute", "solo", "clip", "use"}   # "use" is shown and hidden by the disconnect check
@@ -720,6 +721,29 @@ def install(studio, header, strips):
                 item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
                 listing.addItem(item)
 
+        def edit_controls():
+            row = listing.currentRow()
+            chain = getattr(studio.mixer.channels.get(key), "vst_chain", None)
+            if not 0 <= row < len(current):
+                QMessageBox.information(dialog, "VST3", "Select a plugin first.")
+                return
+            entry = current[row]
+            if not hasattr(chain, "parameters"):
+                QMessageBox.information(dialog, "VST3", "Press OK to load the plugin first. "
+                                        "Controls need the native VST3 host.")
+                return
+            try:
+                state = vst_controls.edit(dialog, chain, entry["path"])
+            except Exception as exc:
+                QMessageBox.warning(dialog, "VST3 Controls", str(exc))
+                return
+            entry["state"] = state
+            # save now, so closing this window with Cancel does not lose the settings
+            for saved_entry in store.get(name, []):
+                if saved_entry.get("path", "").casefold() == entry["path"].casefold():
+                    saved_entry["state"] = state
+            studio.save()
+
         def add_plugin():
             path = QFileDialog.getExistingDirectory(dialog, "Choose a VST3 plugin bundle", "C:/Program Files/Common Files/VST3")
             if not path:
@@ -773,6 +797,10 @@ def install(studio, header, strips):
                 current[index]["enabled"] = listing.item(index).checkState() == Qt.Checked
 
         actions = QHBoxLayout()
+        controls = QPushButton("Controls...")
+        controls.clicked.connect(edit_controls)
+        listing.itemDoubleClicked.connect(lambda _item: edit_controls())
+        actions.addWidget(controls)
         scan = QPushButton("Scan Installed...")
         folder_button = QPushButton("Add Scan Folder...")
         scan.clicked.connect(lambda: (sync_checks(), scan_plugins()))

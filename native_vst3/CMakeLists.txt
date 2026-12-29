@@ -31,6 +31,8 @@ add_subdirectory("${VST3_SDK_ROOT_NORMALIZED}" "${CMAKE_BINARY_DIR}/steinberg-vs
 # entry in the executable target.
 add_library(tanghaldeck_vst3_ipc STATIC
     src/ipc_server.cpp
+    # MemoryStream (plugin state) is not part of the SDK libraries.
+    "${VST3_SDK_ROOT_NORMALIZED}/public.sdk/source/common/memorystream.cpp"
 )
 target_compile_features(tanghaldeck_vst3_ipc PRIVATE cxx_std_17)
 target_link_libraries(tanghaldeck_vst3_ipc
