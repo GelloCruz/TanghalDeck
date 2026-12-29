@@ -1408,15 +1408,10 @@ class Studio(Window):
     def apply_audio_devices(self, microphones, speakers):
         """Update endpoints without interrupting a running stream; keep the universal input picker current."""
         microphones = self.same_devices(microphones)
-        # Offer native PortAudio endpoints (including non-ASIO interfaces) as
-        # independent capture sources. Prefix keeps them distinct from WASAPI names.
-        portaudio_inputs = [universal_audio.PORTAUDIO_PREFIX + str(d.get("name", ""))
-                            for d in self.audio_device_capabilities
-                            if int(d.get("input_channels", 0)) > 0
-                            and str(d.get("backend", "")).upper() != "ASIO"
-                            and d.get("name")]
-        self.available_audio_inputs = list(dict.fromkeys(
-            [*microphones, *asio_capture.names(), *portaudio_inputs]))
+        # PortAudio entries are not offered: it lists devices only once, so an
+        # unplugged mixer stayed listed and could not reconnect. They also repeat
+        # the Windows endpoints. Windows devices and ASIO drivers cover inputs.
+        self.available_audio_inputs = list(dict.fromkeys([*microphones, *asio_capture.names()]))
         if hasattr(self, "add_input_device"):
             current_add = self.add_input_device.currentText()
             self.add_input_device.blockSignals(True)
@@ -1459,7 +1454,11 @@ class Studio(Window):
                     self.status.setText(f"New input detected: {name}. Press M in the Mixer to unmute.")
             self.cfg["known_inputs"] = sorted(set(known) | set(self.available_audio_inputs))
         if hasattr(self, "trim_panel"):
-            for name in list(self.cfg.get("universal_audio_inputs", [])):
+            saved_inputs = self.cfg.get("universal_audio_inputs", [])
+            kept = [n for n in saved_inputs if not n.startswith(universal_audio.PORTAUDIO_PREFIX)]
+            if len(kept) != len(saved_inputs):      # strips saved by an earlier version
+                self.cfg["universal_audio_inputs"] = kept
+            for name in list(kept):
                 self.add_universal_audio_input(name, restore=True)
 
     def build_docks(self, side):
