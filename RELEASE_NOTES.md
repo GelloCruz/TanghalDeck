@@ -1,3 +1,14 @@
+# 1.1.36
+
+### Fixes
+- The What's New window now shows the list of changes after an update.
+- An unplugged mixer can now be reconnected.
+
+### Recently added in 1.1.35
+- Hulma AI Editor, a built-in video editor with AI-assisted tools.
+- VST3 effects on each mixer channel.
+- Updated audio engine with separate stream, record, master and monitor mixes.
+
 # 1.1.35
 
 ### Hulma AI Editor

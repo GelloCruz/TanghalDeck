@@ -3918,7 +3918,8 @@ class App:
 
         if heading_match:
             section_start = heading_match.end()
-            next_heading = re.search(r"(?m)^#{1,6}\s+", notes[section_start:])
+            # Stop at the next version ("# x.y.z"), not at a "###" topic inside this one.
+            next_heading = re.search(r"(?m)^#\s+", notes[section_start:])
             section_end = (
                 section_start + next_heading.start()
                 if next_heading else len(notes)
