@@ -81,33 +81,15 @@ def names():
     return list(_names)
 
 
-def _put_latest(blocks, data):
-    """Non-blocking bounded-queue write; prefer fresh audio over stale backlog."""
-    try:
-        blocks.put_nowait(data.copy())
-        return False
-    except queue.Full:
-        try:
-            blocks.get_nowait()
-        except queue.Empty:
-            pass
-        try:
-            blocks.put_nowait(data.copy())
-        except queue.Full:
-            return True
-        return True
-
-
 def capture(name, alive, take):
     """Records every input of one driver and passes blocks to take() until alive() is false."""
     blocks = queue.Queue(maxsize=16)
 
     def arrived(data, frames, time_info, status):
-        # PortAudio callbacks must never wait for the consumer. On overflow,
-        # discard the oldest block so the mixer receives current audio instead
-        # of steadily increasing latency.
-        _put_latest(blocks, data)
-
+        try:
+            blocks.put_nowait(data.copy())
+        except queue.Full:
+            pass                                    # drop rather than fall further behind
 
     def start(sd):
         global _open

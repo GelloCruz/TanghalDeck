@@ -2,8 +2,6 @@
 import tkinter as tk
 from tkinter import messagebox
 
-# the same colours as the Camera & Live and Audio Mixer menu bars (menu_bar.py)
-BAR, POPUP, TEXT, SELECT, OFF = "#1f2228", "#272a31", "#e6e7ea", "#3864c8", "#777c86"
 PRESETS = (("1 min", 60), ("5 min", 300), ("10 min", 600), ("25 min", 1500), ("1 hour", 3600))
 
 
@@ -11,12 +9,12 @@ def install(app, ui):
     """ui is the main program module: flow(), the timer choices and open_camera()."""
     root = app.root
     font = (ui.UI_FONT, 10)
-    bar = tk.Frame(root, bg=BAR)
+    bar = tk.Frame(root, bg=ui.PANEL)
     bar.pack(side="top", fill="x")
 
     def popup(parent, fill=None):
-        menu = tk.Menu(parent, tearoff=0, bg=POPUP, fg=TEXT, activebackground=SELECT, activeforeground="#ffffff",
-                        selectcolor=TEXT, font=font)
+        menu = tk.Menu(parent, tearoff=0, bg=ui.CARD, fg=ui.FG, activebackground=ui.ACCENT, activeforeground=ui.ON_ACCENT,
+                        selectcolor=ui.FG, font=font)
         if fill:                                    # rebuilt on every opening, so it is never out of date
             def refill():
                 for child in menu.winfo_children():
@@ -30,7 +28,7 @@ def install(app, ui):
     def grey(off):
         """Grey text that turns white under the pointer. Not state="disabled": Windows draws that
         embossed, and it cannot be read on a dark menu."""
-        return dict(foreground=OFF, activeforeground="#ffffff") if off else {}
+        return dict(foreground=ui.MUTED, activeforeground=ui.ON_ACCENT) if off else {}
 
     def check(menu, label, value, command, **extra):
         var = tk.BooleanVar(menu, value=bool(value))
@@ -168,8 +166,8 @@ def install(app, ui):
     for title, fill in (("File", file_menu), ("View", view_menu), ("Displays", displays_menu),
                         ("Timer", timer_menu), ("Media", media_menu), ("Remote", remote_menu),
                         ("Help", help_menu)):
-        button = tk.Menubutton(bar, text=title, underline=0, bg=BAR, fg=TEXT, activebackground=SELECT,
-                               activeforeground="#ffffff", relief="flat", bd=0, highlightthickness=0,
+        button = tk.Menubutton(bar, text=title, underline=0, bg=ui.PANEL, fg=ui.FG, activebackground=ui.ACCENT,
+                               activeforeground=ui.ON_ACCENT, relief="flat", bd=0, highlightthickness=0,
                                font=font, padx=10, pady=4)
         button["menu"] = popup(button, fill)
         buttons.append(button)

@@ -1,0 +1,5 @@
+# One dependency source for local Windows builds and GitHub Actions.
+-r requirements.txt
+
+# Packaging tool used by build_windows.py.
+pyinstaller

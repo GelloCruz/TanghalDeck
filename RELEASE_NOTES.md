@@ -159,3 +159,19 @@
 - Added rotating local security audit logs for denied connections, authentication failures, key rotation, media uploads and remote actions. Sensitive request contents and credentials are not recorded.
 - Added browser security response headers and explicit Tailscale-only access checks.
 - Documented mobile browser access, Windows remote client access, key revocation and the current remote API scope.
+
+## Hulma AI Director — Visual Understanding (development milestone)
+- Added an offline scene-analysis module that reuses the low-resolution frames already decoded by Hulma.
+- Added an **Analyze scenes** action in the AI Director panel. It reports likely scene boundaries, brightness, movement, and detail indicators without changing the timeline.
+- Analysis is CPU-capable and does not require a GPU or additional machine-learning packages.
+- Reports explicitly distinguish technical visual measurements from semantic recognition; people, objects, actions, and speech meaning are not identified by this milestone.
+- Added automated tests for scene-change detection, time-range continuity, and invalid analysis ranges.
+
+
+## Hulma AI Storyboard Generator
+- Added AI-generated storyboard cards with extracted frame thumbnails and timestamps.
+- Added local vision descriptions for each sampled moment, including people, objects, actions, setting, and confidence.
+- Added heuristic highlight scores based on technical visual signals and scene description cues. Scores are advisory, not objective quality ratings.
+- Added a reorderable storyboard preview with per-card include/exclude controls.
+- Added approval-gated timeline application using source-time clip ranges and undo snapshots.
+- Continuous recordings are sampled at regular intervals even when there are no camera cuts.

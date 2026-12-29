@@ -1,9 +1,9 @@
-﻿name: Build Windows installer
+name: Build Windows installer
 
 on:
   push:
-    tags: ["v*"]        # example: git tag v1.0.0 && git push origin v1.0.0
-  workflow_dispatch:     # or run it by hand from the Actions tab
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-build.txt
 
       - name: Work out the version
         id: ver
@@ -32,46 +34,21 @@ jobs:
         shell: pwsh
         run: Set-Content -Path app_version.py -Value ('APP_VERSION = "{0}"' -f '${{ steps.ver.outputs.v }}') -Encoding utf8
 
-      - name: Install packages
-        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Install the shared dependency set
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+          python -m pip check
 
-      - name: Checkout Steinberg VST3 SDK
-        shell: pwsh
-        run: git clone --depth 1 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
+      - name: Build application and portable ZIP
+        run: python build_windows.py
 
-      - name: Build native VST3 host
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
         shell: pwsh
         run: |
-          cmake -S native_vst3 -B build/native-vst3 -G "Visual Studio 17 2022" -A x64 "-DVST3_SDK_ROOT=$env:RUNNER_TEMP\vst3sdk"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/native-vst3 --config Release --target tanghaldeck_vst3_host --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $host = "build/native-vst3/bin/Release/tanghaldeck_vst3_host.exe"
-          if (-not (Test-Path $host)) { throw "Native VST3 host executable was not produced: $host" }
-
-      - name: Build DisplayControl.exe
-        shell: bash
-        run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name DisplayControl --icon icon.ico \
-            --collect-all cyndilib --collect-all imageio_ffmpeg --collect-all soundcard --collect-all sounddevice --collect-all pedalboard --collect-all _sounddevice_data --hidden-import qrcode --hidden-import pythoncom --hidden-import pywintypes \
-            --hidden-import win32com --hidden-import win32com.client \
-            --hidden-import win32gui --hidden-import win32con \
-            --collect-submodules win32com --collect-all ffpyplayer --hidden-import native_vst3_bridge \
-            display_control.py
-          cp build/native-vst3/bin/Release/tanghaldeck_vst3_host.exe dist/DisplayControl/_internal/tanghaldeck_vst3_host.exe
-          cp README.md dist/DisplayControl/README.md
-          cp RELEASE_NOTES.md dist/DisplayControl/RELEASE_NOTES.md
-          cp icon.ico dist/DisplayControl/icon.ico
-          cp -r bibles dist/DisplayControl/_internal/bibles
-
-      - name: Make the portable zip
-        shell: pwsh
-        run: Compress-Archive -Path dist\DisplayControl\* -DestinationPath TanghalDeck_Portable.zip -Force
-
-      - name: Make the installer
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc "/DAppVersion=${{ steps.ver.outputs.v }}" installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -81,7 +58,6 @@ jobs:
         run: |
           $hash = (Get-FileHash installer_output/TanghalDeck_Setup.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  TanghalDeck_Setup.exe" | Set-Content installer_output/TanghalDeck_Setup.exe.sha256 -Encoding ascii
-
 
       - uses: actions/upload-artifact@v4
         with:

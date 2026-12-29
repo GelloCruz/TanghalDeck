@@ -37,8 +37,9 @@ class PptPages:
         box.after(150, self.watch_lyric_slides)
 
     def jump_to_slide(self, page):
-        if any(d.mode == "lyrics" for d in self.windows.values()):
-            self.lyrics_step(page - self.lyrics_page)          # every lyrics screen and the stage move together
+        live = next((d for d in self.windows.values() if d.mode == "lyrics"), None)
+        if live is not None:
+            self.lyrics_step(page - live.lyrics_page)          # every lyrics screen and the stage move together
         elif self.selected_lyric_index() is not None:
             self.send_lyric_section_to_display(self.selected_lyric_index(), page)
 

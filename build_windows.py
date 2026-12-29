@@ -1,0 +1,154 @@
+"""Build the TanghalDeck Windows application and portable ZIP.
+
+Both build_exe.bat and GitHub Actions call this file so PyInstaller options,
+resource copying, and portable archive contents stay consistent.
+Run from the repository root with the project's supported Python version.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DIST_ROOT = ROOT / "dist"
+APP_DIST = DIST_ROOT / "DisplayControl"
+PORTABLE_ZIP = ROOT / "TanghalDeck_Portable.zip"
+
+COLLECT_ALL = (
+    "cyndilib",
+    "imageio_ffmpeg",
+    "faster_whisper",
+    "rembg",
+    "onnxruntime",
+    "soundcard",
+    "sounddevice",
+    "_sounddevice_data",
+    "ffpyplayer",
+)
+HIDDEN_IMPORTS = (
+    "qrcode",
+    "universal_audio", "audio_bus_engine",
+    "audio_routing", "audio_outputs", "feedback",
+    "pythoncom",
+    "pywintypes",
+    "hulma_ai_vision",
+    "hulma_storyboard",
+    "hulma_ai_analysis",
+    "hulma_ai_runtime",
+    "hulma_music",
+    "hulma_music_panel",
+    "hulma_crew",
+    "hulma_autocaption",
+    "hulma_script",
+    "hulma_tidy",
+    "hulma_gap",
+    "live_theme",
+    "hulma_textremove",
+    "win32com",
+    "win32com.client",
+    "win32gui",
+    "win32con",
+)
+
+
+def require_file(path: Path) -> None:
+    if not path.is_file():
+        raise FileNotFoundError(f"Required build input is missing: {path.relative_to(ROOT)}")
+
+
+def run_pyinstaller() -> None:
+    require_file(ROOT / "display_control.py")
+    require_file(ROOT / "icon.ico")
+
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--onedir",
+        "--windowed",
+        "--name",
+        "DisplayControl",
+        "--icon",
+        "icon.ico",
+    ]
+    for package in COLLECT_ALL:
+        command.extend(("--collect-all", package))
+    for module in HIDDEN_IMPORTS:
+        command.extend(("--hidden-import", module))
+    command.extend(("--collect-submodules", "win32com"))
+    command.extend(("--paths", "hulma", "display_control.py"))
+
+    print("[1/3] Building DisplayControl with the shared PyInstaller configuration...", flush=True)
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def stage_resources() -> None:
+    print("[2/3] Staging application resources...", flush=True)
+    for filename in ("README.md", "RELEASE_NOTES.md", "icon.ico"):
+        source = ROOT / filename
+        require_file(source)
+        shutil.copy2(source, APP_DIST / filename)
+
+    optional_sound = ROOT / "undertaker_entrance.mp3"
+    if optional_sound.is_file():
+        shutil.copy2(optional_sound, APP_DIST / optional_sound.name)
+
+    bible_source = ROOT / "bibles"
+    if bible_source.is_dir():
+        internal_dir = APP_DIST / "_internal"
+        internal_dir.mkdir(parents=True, exist_ok=True)
+        bible_target = internal_dir / "bibles"
+        if bible_target.exists():
+            shutil.rmtree(bible_target)
+        shutil.copytree(bible_source, bible_target)
+
+
+def make_portable_zip() -> None:
+    print("[3/3] Creating TanghalDeck_Portable.zip...", flush=True)
+    if PORTABLE_ZIP.exists():
+        PORTABLE_ZIP.unlink()
+    with zipfile.ZipFile(PORTABLE_ZIP, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(APP_DIST.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(APP_DIST))
+
+
+def main() -> int:
+    if sys.version_info[:2] != (3, 12):
+        print(
+            f"ERROR: TanghalDeck builds are standardized on Python 3.12; "
+            f"this interpreter is {sys.version_info.major}.{sys.version_info.minor}.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        print("Testing Hulma before building...", flush=True)
+        subprocess.run([sys.executable, str(ROOT / "test_hulma.py")], cwd=ROOT, check=True)
+        if (ROOT / "build").exists():
+            shutil.rmtree(ROOT / "build")
+        if DIST_ROOT.exists():
+            shutil.rmtree(DIST_ROOT)
+        run_pyinstaller()
+        if not APP_DIST.is_dir():
+            raise RuntimeError("PyInstaller completed but dist/DisplayControl was not created.")
+        stage_resources()
+        make_portable_zip()
+        shutil.rmtree(ROOT / "build", ignore_errors=True)   # PyInstaller work files, not needed after a build
+    except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
+        print(f"BUILD FAILED: {error}", file=sys.stderr)
+        return 1
+
+    print("\nBUILD SUCCEEDED")
+    print(f"Application folder: {APP_DIST}")
+    print(f"Portable archive:   {PORTABLE_ZIP}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

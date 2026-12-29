@@ -1,9 +1,12 @@
 """Camera & Live window (Qt): GPU preview, screen overlay, lyrics, audio, recording and Facebook Live."""
-import hashlib, json, socket, subprocess, sys, threading, time
+import collections, hashlib, json, socket, subprocess, sys, threading, time
 import safe_store
 from string import Template
 from pathlib import Path
 import asio_capture
+import universal_audio
+import audio_bus_engine
+import audio_outputs
 import camera_bridge
 import camera_live as cl
 import random
@@ -880,8 +883,9 @@ class Thumb(QLabel):
 
 
 class AudioDeviceWatcher(QObject):
-    """Enumerates Windows audio endpoints off the UI thread and reports hot-plug changes."""
+    """Enumerates Windows audio endpoints and their real driver capabilities off the UI thread."""
     devices_found = Signal(object, object)
+    capabilities_found = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -905,10 +909,16 @@ class AudioDeviceWatcher(QObject):
                     speakers = cl.speakers()
                 except Exception:
                     speakers = []
-                result = (tuple(microphones), tuple(speakers), tuple(asio_capture.names()))
+                try:
+                    capabilities = [device.to_dict() for device in universal_audio.discover_devices()]
+                except Exception:
+                    capabilities = []
+                result = (tuple(microphones), tuple(speakers), tuple(asio_capture.names()),
+                          json.dumps(capabilities, sort_keys=True))
                 if result != self._last:
                     self._last = result
                     self.devices_found.emit(list(microphones), list(speakers))
+                    self.capabilities_found.emit(capabilities)
             finally:
                 with self._lock:
                     self._running = False
@@ -1063,6 +1073,9 @@ class Studio(Window):
         self.available_audio_inputs = list(dict.fromkeys(self.same_devices(mics)))
         self.available_audio_outputs = list(dict.fromkeys(outs))
         self.mixer = cl.Mixer()
+        self.mixer.errors = self.errors
+        self.mixer.router = audio_outputs.Router(self.errors)
+        QTimer.singleShot(0, self.apply_output_routing)
         self.audio_processing_settings = self.cfg.setdefault("audio_processing", {})
         self.meters = []
         left, strips = QVBoxLayout(), QHBoxLayout()
@@ -1270,15 +1283,138 @@ class Studio(Window):
         self.build_docks(side)
         self.audio_device_watcher = AudioDeviceWatcher(self)
         self.audio_device_watcher.devices_found.connect(self.apply_audio_devices)
+        self.audio_device_watcher.capabilities_found.connect(self.apply_audio_capabilities)
+        self.audio_device_capabilities = []
         self.audio_device_timer = QTimer(self, timeout=self.audio_device_watcher.request_scan, interval=5000)
         self.audio_device_timer.start()
         self.audio_device_watcher.request_scan()
 
+    def apply_audio_capabilities(self, devices):
+        """Cache driver-reported channels and rates for diagnostics and mapping workflows."""
+        self.audio_device_capabilities = list(devices or [])
+        self.cfg["audio_device_capabilities"] = self.audio_device_capabilities
+
+    def edit_audio_channel_mappings(self):
+        """Edit persistent hardware-input to mixer-strip labels."""
+        capabilities = [d for d in self.audio_device_capabilities if int(d.get("input_channels", 0)) > 0]
+        if not capabilities:
+            QMessageBox.information(self, "Channel mapping", "No multichannel input devices detected yet. Click Refresh devices and try again.")
+            return
+        mappings = self.cfg.setdefault("audio_channel_mappings", [])
+        while True:
+            labels = [f"{d['name']} ({d['backend']}, {d['input_channels']} inputs)" for d in capabilities]
+            choice, ok = QInputDialog.getItem(self, "Channel mapping", "Select audio interface:", labels, 0, False)
+            if not ok:
+                break
+            device = capabilities[labels.index(choice)]
+            channel, ok = QInputDialog.getInt(self, "Channel mapping", f"Physical input number (1–{device['input_channels']}):", 1, 1, int(device["input_channels"]))
+            if not ok:
+                break
+            default_name = f"{device['name']} · IN {channel}"
+            strip_name, ok = QInputDialog.getText(self, "Channel mapping", "Mixer strip name:", text=default_name)
+            if not ok:
+                break
+            strip_name = strip_name.strip()
+            if not strip_name:
+                QMessageBox.warning(self, "Channel mapping", "Mixer strip name cannot be blank.")
+                continue
+            mappings[:] = [m for m in mappings if not (m.get("device_id") == device["id"] and int(m.get("input_index", -1)) == channel - 1)]
+            mappings.append({"device_id": device["id"], "device_name": device["name"],
+                              "input_index": channel - 1, "strip_name": strip_name, "enabled": True})
+            try:
+                safe_store.write_text(self.data / "camera_settings.json", json.dumps(self.cfg, indent=2))
+            except Exception as exc:
+                QMessageBox.warning(self, "Channel mapping", f"Could not save mapping: {exc}")
+                return
+            answer = QMessageBox.question(self, "Channel mapping saved", f"Input {channel} is now labeled '{strip_name}'. Add another mapping?")
+            if answer != QMessageBox.Yes:
+                break
+
+    def apply_output_routing(self):
+        """Open the saved Master and Monitor outputs and report any problem."""
+        before = list(self.errors)
+        outs = self.available_audio_outputs
+        self.mixer.default_output = outs[0] if outs else ""        # the default speaker is listed first
+        self.mixer.router.configure(self.cfg.get("audio_output_routing", {}))
+        return [e for e in self.errors if e not in before]
+
+    def edit_master_output_routing(self):
+        """Configure independent master and monitor output endpoint/channel pairs."""
+        outputs = [d for d in self.audio_device_capabilities if int(d.get("output_channels", 0)) >= 2]
+        if not outputs:
+            QMessageBox.information(self, "Audio outputs", "No stereo-capable PortAudio output devices detected. Refresh devices and try again.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Master & Monitor Output Routing")
+        form = QFormLayout(dialog)
+        saved = self.cfg.setdefault("audio_output_routing", {})
+        def make_picker(key):
+            combo = QComboBox()
+            combo.addItem("(Not assigned)", None)
+            for dev in outputs:
+                combo.addItem(f"{dev['name']} ({dev['backend']}, {dev['output_channels']} outputs)", dev)
+            current = saved.get(key, {}).get("device_id")
+            for i in range(combo.count()):
+                item = combo.itemData(i)
+                if item and item.get("id") == current:
+                    combo.setCurrentIndex(i); break
+            return combo
+        master, monitor = make_picker("master"), make_picker("monitor")
+        form.addRow("Stereo master output", master)
+        form.addRow("Independent monitor output", monitor)
+        def channel_pair(label, old):
+            row = QHBoxLayout(); left, right = QSpinBox(), QSpinBox()
+            left.setRange(1, 128); right.setRange(1, 128)
+            left.setValue(int(old[0]) + 1); right.setValue(int(old[1]) + 1)
+            row.addWidget(QLabel("Left")); row.addWidget(left); row.addWidget(QLabel("Right")); row.addWidget(right)
+            wrapper = QWidget(); wrapper.setLayout(row); form.addRow(label, wrapper)
+            return left, right
+        oldm = saved.get("master", {}).get("channels", [0, 1])
+        oldmon = saved.get("monitor", {}).get("channels", [2, 3])
+        ml, mr = channel_pair("Master output pair", oldm)
+        nl, nr = channel_pair("Monitor output pair", oldmon)
+        buttons = QHBoxLayout(); save = QPushButton("Save routing"); cancel = QPushButton("Cancel")
+        buttons.addWidget(save); buttons.addWidget(cancel); form.addRow(buttons)
+        cancel.clicked.connect(dialog.reject)
+        def commit():
+            result = {}
+            for key, combo, pair in (("master", master, (ml, mr)), ("monitor", monitor, (nl, nr))):
+                dev = combo.currentData()
+                if dev:
+                    channels = [pair[0].value()-1, pair[1].value()-1]
+                    if channels[0] == channels[1] or max(channels) >= int(dev["output_channels"]):
+                        QMessageBox.warning(dialog, "Invalid output pair", f"{key.title()} channels must be two distinct outputs available on the selected device.")
+                        return
+                    result[key] = {"device_id": dev["id"], "device_name": dev["name"], "backend": dev["backend"],
+                                   "channels": channels}
+                else: result[key] = {"device_id": None, "channels": [0, 1]}
+            if result["master"]["device_id"] and result["master"]["device_id"] == result["monitor"]["device_id"] and set(result["master"]["channels"]) & set(result["monitor"]["channels"]):
+                QMessageBox.warning(dialog, "Output conflict", "Master and Monitor output pairs overlap. Select separate output pairs to avoid feedback or duplicated routing.")
+                return
+            self.cfg["audio_output_routing"] = result
+            try:
+                safe_store.write_text(self.data / "camera_settings.json", json.dumps(self.cfg, indent=2))
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Save failed", str(exc)); return
+            problems = self.apply_output_routing()
+            if problems:
+                QMessageBox.warning(dialog, "Audio outputs", "\n".join(problems)); return
+            dialog.accept()
+        save.clicked.connect(commit)
+        dialog.exec()
+
     def apply_audio_devices(self, microphones, speakers):
         """Update endpoints without interrupting a running stream; keep the universal input picker current."""
         microphones = self.same_devices(microphones)
-        # ASIO drivers can be added by hand only, so they are not offered as Mic/Aux.
-        self.available_audio_inputs = list(dict.fromkeys([*microphones, *asio_capture.names()]))
+        # Offer native PortAudio endpoints (including non-ASIO interfaces) as
+        # independent capture sources. Prefix keeps them distinct from WASAPI names.
+        portaudio_inputs = [universal_audio.PORTAUDIO_PREFIX + str(d.get("name", ""))
+                            for d in self.audio_device_capabilities
+                            if int(d.get("input_channels", 0)) > 0
+                            and str(d.get("backend", "")).upper() != "ASIO"
+                            and d.get("name")]
+        self.available_audio_inputs = list(dict.fromkeys(
+            [*microphones, *asio_capture.names(), *portaudio_inputs]))
         if hasattr(self, "add_input_device"):
             current_add = self.add_input_device.currentText()
             self.add_input_device.blockSignals(True)
@@ -1536,6 +1672,13 @@ class Studio(Window):
         self.add_input_device.setToolTip("Select a detected physical or virtual audio input")
         add_input_button = QPushButton("＋ Add")
         add_input_button.clicked.connect(lambda: self.add_universal_audio_input(self.add_input_device.currentText()))
+        mapping_button = QPushButton("Channel mapping")
+        mapping_button.setToolTip("Assign detected hardware inputs to named mixer strips")
+        mapping_button.clicked.connect(self.edit_audio_channel_mappings)
+        options.addWidget(mapping_button)
+        output_route_button = QPushButton("Master / Monitor outputs")
+        output_route_button.clicked.connect(self.edit_master_output_routing)
+        options.addWidget(output_route_button)
         divider = QFrame()
         divider.setFrameShape(QFrame.VLine)
         options.addSpacing(8)
@@ -1665,7 +1808,7 @@ class Studio(Window):
         lock.setChecked(bool(int(self.store.value("locked", 0))))
         if self.store.contains("mixer_geometry"):
             self.mixer_window.restoreGeometry(self.store.value("mixer_geometry"))
-        menu_bar.install(self)
+        menu_bar.install(self, C)
 
     # ----- panels that follow their own size -----
     def make_responsive(self):
@@ -2057,6 +2200,13 @@ class Studio(Window):
             return
         # "name" identifies the strip in settings and scenes; "device" is what gets recorded.
         name = device if index is None else f"{device} · IN {index + 1}"
+        if index is not None:
+            device_id = next((d.get("id") for d in self.audio_device_capabilities if d.get("name") == device), None)
+            mapped = next((m for m in self.cfg.get("audio_channel_mappings", [])
+                           if m.get("enabled", True) and m.get("device_id") == device_id
+                           and int(m.get("input_index", -1)) == index), None)
+            if mapped:
+                name = str(mapped.get("strip_name") or name).strip() or name
         short = self.short_name(name, device, index)
         if index is None and device in self.split_sources:
             if not restore:
@@ -2093,7 +2243,7 @@ class Studio(Window):
         processing = self.audio_processing_settings.get(key, {})
         for attr, default in (("gain", 1.0), ("pan", 0.0), ("muted", False), ("solo", False),
                               ("eq_bass_db", 0.0), ("eq_mid_db", 0.0), ("eq_treble_db", 0.0),
-                              ("gate_threshold_db", -60.0), ("comp_threshold_db", 0.0), ("comp_ratio", 1.0), ("highpass", 0.0), ("delay_ms", 0.0), ("reverb", 0.0), ("effect", 0.0), *cl.SOUND_DEFAULTS.items()):
+                              ("gate_threshold_db", -60.0), ("comp_threshold_db", 0.0), ("comp_ratio", 1.0), ("highpass", 0.0), ("delay_ms", 0.0), ("reverb", 0.0), ("effect", 0.0), ("to_stream", True), ("to_record", True), ("to_master", True), ("anti_feedback", True), *cl.SOUND_DEFAULTS.items()):
             try:
                 value = processing.get(attr, saved.get(attr, default))
                 setattr(channel, attr, type(default)(value))
@@ -2109,19 +2259,17 @@ class Studio(Window):
         device_label.setToolTip(name)
         column.addWidget(device_label)
         pair = QComboBox()
-        pair.addItem("Stereo 1 + 2", (0, 1))
-        pair.setToolTip("Select an available stereo pair when the device exposes multiple channels")
+        capability_name = device[len(universal_audio.PORTAUDIO_PREFIX):] if device.startswith(universal_audio.PORTAUDIO_PREFIX) else device
+        capability = next((d for d in self.audio_device_capabilities if str(d.get("name", "")).casefold() == capability_name.casefold()), None)
+        reported_inputs = int((capability or {}).get("input_channels", 0) or 0)
+        for route_label, route_pair in universal_audio.stereo_input_pairs(reported_inputs):
+            pair.addItem(route_label, route_pair)
+        if pair.count() == 0:
+            pair.addItem("Stereo 1 + 2 (detected after connection)", (0, 1))
+        pair.setToolTip("Select which physical input pair feeds this stereo mixer strip")
         pair.currentIndexChanged.connect(lambda _i, k=key, box=pair: setattr(self.mixer.channels[k], "pick", box.currentData()))
         column.addWidget(pair)
         pair.setVisible(index is None)
-        split = QPushButton("Split L / R")
-        split.setToolTip(
-            "Create one mono mixer strip per exposed input channel. "
-            "For a stereo master mix, pan the sources separately at the hardware mixer first."
-        )
-        split.clicked.connect(lambda _=False, k=key: self.split_inputs(k))
-        split.setVisible(False)
-        column.addWidget(split)
         readout = QLabel("0 dB", alignment=Qt.AlignCenter)
         meter = Meter(f"device/{name}")
         fader = QSlider(Qt.Vertical)
@@ -2198,7 +2346,7 @@ class Studio(Window):
         remove.clicked.connect(lambda _=False, k=key: self.remove_universal_audio_input(k))
         self.strips_layout.insertWidget(self.strips_layout.indexOf(self.trim_panel), panel)
         self.dynamic_audio_strips[key] = {"device": device, "index": index, "name": name, "channel": channel, "panel": panel, "meter": meter, "short": short,
-                                          "pair": pair, "split": split, "use": use, "amp": amp, "fader": fader, "pan": pan, "mute": mute, "solo": solo}
+                                          "pair": pair, "use": use, "amp": amp, "fader": fader, "pan": pan, "mute": mute, "solo": solo}
         wanted = self.cfg.setdefault("universal_audio_inputs", [])
         if device not in wanted:
             wanted.append(device)
@@ -2217,8 +2365,6 @@ class Studio(Window):
                 if its["device"] == device:
                     self.drop_strip(other, self.dynamic_audio_strips.pop(other))
         self.cfg["universal_audio_inputs"] = [n for n in self.cfg.get("universal_audio_inputs", []) if n != device]
-        self.cfg["split_audio_inputs"] = [n for n in self.cfg.get("split_audio_inputs", []) if n != device]
-        self.save_audio_input_settings()
 
     def drop_strip(self, key, item):
         self.mixer.remove_channel(key)
@@ -2228,16 +2374,10 @@ class Studio(Window):
         item["panel"].deleteLater()
 
     def split_inputs(self, key):
-        """Create one independently controllable mono strip for each exposed input channel."""
-        item = self.dynamic_audio_strips.get(key)
-        if not item or item.get("index") is not None:
-            return
+        """A device with more than two inputs gets one strip for each of them."""
+        item = self.dynamic_audio_strips.pop(key)
         device, source = item["device"], item["channel"]
-        count = int(getattr(source, "count", 0) or 0)
-        if count < 2:
-            self.status.setText(f"{device}: only {count or 'no'} input channel(s) detected; cannot split yet.")
-            return
-        self.dynamic_audio_strips.pop(key, None)
+        count = source.count
         with self.mixer.channel_lock:           # taken out of the mix, but it keeps recording
             self.mixer.channels.pop(key, None)
         self.extras.pop(key, None)
@@ -2245,12 +2385,8 @@ class Studio(Window):
         item["panel"].hide()
         item["panel"].deleteLater()
         self.split_sources[device] = source
-        split_devices = self.cfg.setdefault("split_audio_inputs", [])
-        if device not in split_devices:
-            split_devices.append(device)
         self.add_input_strips(device, source, range(count))
         self.status.setText(f"{device}: {count} inputs, one strip each.")
-        self.save_audio_input_settings()
 
     def add_input_strips(self, device, source, indexes):
         for index in indexes:
@@ -2258,13 +2394,6 @@ class Studio(Window):
         source.feeds = [(its["index"], its["channel"]) for its in self.dynamic_audio_strips.values()
                         if its["device"] == device]
         self.remember_inputs(device, source.count)
-
-    def save_audio_input_settings(self):
-        """Persist device routing choices without waiting for the general settings timer."""
-        try:
-            safe_store.write_text(self.data / "camera_settings.json", json.dumps(self.cfg, indent=2))
-        except (OSError, TypeError, ValueError) as exc:
-            self.status.setText(f"Audio input settings could not be saved: {exc}")
 
     def remember_inputs(self, device, count):
         """The most inputs seen on a device. Anything above this is new."""
@@ -2330,18 +2459,20 @@ class Studio(Window):
             ch = self.mixer.channels.get(key)
             if not ch:
                 continue
-            if item["index"] is None and (
-                ch.count > 2 or
-                (ch.count >= 2 and item["device"] in self.cfg.get("split_audio_inputs", []))
-            ):
+            if item["index"] is None and ch.count > 2:
                 self.split_inputs(key)
                 continue
-            if item["index"] is None:
-                item["split"].setVisible(ch.count >= 2 and item["device"] not in self.split_sources)
             if item["index"] is None and ch.count:
                 self.remember_inputs(item["device"], 2)
             source = self.split_sources.get(item["device"], ch)
-            item["use"].setVisible(not source.alive and item["device"] not in self.available_audio_inputs)
+            lost = not source.alive and item["device"] not in self.available_audio_inputs
+            item["use"].setVisible(lost)
+            panel = item["panel"]
+            if lost != bool(panel.property("lost")):     # unplugged: hide it, and bring it back on reconnect
+                panel.setProperty("lost", lost)
+                hidden = self.cfg.get("mixer_hidden", [])
+                title = self.cfg.get("labels", {}).get(item["name"], item["short"])
+                panel.setVisible(not lost and title not in hidden)
             item["meter"].set_levels(ch.levels)
             ch.levels = [max(-60.0, value - 4.0) for value in ch.levels]
             if ch.count > 2:
@@ -2382,6 +2513,33 @@ class Studio(Window):
                              if key in self.mixer.channels else None)
         column.addWidget(low)
         column.addWidget(clip)
+        sends = QHBoxLayout()
+        for text, attr, tip in (("LIVE", "to_stream", "Send to the live stream"),
+                                ("REC", "to_record", "Send to the recording"),
+                                ("MAIN", "to_master", "Send to the Master output")):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            button.setChecked(bool(self.audio_processing_settings.get(key, {}).get(attr, 1.0)))
+
+            def route(on, attr=attr):
+                self.audio_processing_settings.setdefault(key, {})[attr] = float(on)
+                if key in self.mixer.channels:
+                    setattr(self.mixer.channels[key], attr, bool(on))
+            button.toggled.connect(route)
+            sends.addWidget(button)
+        column.addLayout(sends)
+        afs = QPushButton("Anti-feedback")
+        afs.setCheckable(True)
+        afs.setToolTip("Cuts a howling frequency on this mic. Turn off for instruments. Does nothing on desktop audio.")
+        afs.setChecked(bool(self.audio_processing_settings.get(key, {}).get("anti_feedback", 1.0)))
+
+        def protect(on):
+            self.audio_processing_settings.setdefault(key, {})["anti_feedback"] = float(on)
+            if key in self.mixer.channels:
+                self.mixer.channels[key].anti_feedback = bool(on)
+        afs.toggled.connect(protect)
+        column.addWidget(afs)
 
         def store(attr, value):
             self.audio_processing_settings.setdefault(key, {})[attr] = float(value)
@@ -2748,7 +2906,7 @@ class Studio(Window):
         self.cfg.update(keep=self.keep.isChecked(), aspect=self.store.value("aspect", "16:9"))
         self.size = cl.output_size(self.cfg["size"], self.cfg["aspect"])
         record = None
-        server = None
+        server = record_server = None
         try:
             if not live or self.cfg["keep"]:
                 cl.FOLDER.mkdir(parents=True, exist_ok=True)
@@ -2756,11 +2914,22 @@ class Studio(Window):
             server = socket.create_server(("127.0.0.1", 0))
             server.settimeout(20)
             port = server.getsockname()[1]
-            threading.Thread(target=self.mixer.accept, args=(server,), daemon=True).start()
+            # 1500 blocks of 20 ms: keeps up to 30 s of sound while FFmpeg starts. Not for Facebook Live.
+            self.mixer.held = None if live else collections.deque(maxlen=1500)
             url = self.server.text().strip().rstrip("/") + "/" + key if live else None
+            record_port = None
+            self.mixer.sink_bus = "stream" if live else "record"
+            self.mixer.record_sink = None
+            self.mixer.record_held = collections.deque(maxlen=1500) if live and record else None
+            if live and record:
+                record_server = socket.create_server(("127.0.0.1", 0))
+                record_server.settimeout(20)
+                record_port = record_server.getsockname()[1]
+                threading.Thread(target=self.mixer.accept, args=(record_server, "record_sink"), daemon=True).start()
+            threading.Thread(target=self.mixer.accept, args=(server,), daemon=True).start()
             self.errors.clear()
             self.grab_frame()
-            self.proc = subprocess.Popen(encoder(self.cfg, self.size, port, record, url), stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen(encoder(self.cfg, self.size, port, record, url, record_port), stdin=subprocess.PIPE,
                                          stderr=subprocess.PIPE, creationflags=cl.NO_WINDOW | cl.BUSY_PRIORITY)
         except Exception as e:
             if server is not None:
@@ -2768,6 +2937,8 @@ class Studio(Window):
                     server.close()
                 except OSError:
                     pass
+            if record_server is not None:
+                record_server.close()
             self.status.setText(f"Could not start: {e}")
             return
         threading.Thread(target=self.send, args=(self.proc,), daemon=True).start()
@@ -2776,7 +2947,7 @@ class Studio(Window):
         self.note = f"Saved to {record}" if record else "Live ended."
         self.paint(self.buttons[2], "Stop")
         if record:
-            self.paint(self.buttons[1], "Starting…", True)
+            self.paint(self.buttons[1], "Starting…" if live else "● Recording 00:00", True)
         self.ready, self.finishing = False, False
         self.frames.start(1000 // int(self.cfg["stream_fps"]))
         self.open_output()
@@ -2799,6 +2970,9 @@ class Studio(Window):
 
     def finish(self):
         """The Stop button: keep going for a moment so the last words are not cut off."""
+        if self.proc and not self.ready and self.mode == "REC" and time.monotonic() - self.since < 15:
+            QTimer.singleShot(200, lambda proc=self.proc: self.proc is proc and self.finish())
+            return                              # stop only after FFmpeg has the sound
         if not (self.proc and self.ready):
             return self.stop()
         if self.finishing:
@@ -2817,9 +2991,13 @@ class Studio(Window):
         if self.output:
             self.output.close()
             self.output = None
+        self.mixer.held = None
+        self.mixer.record_held = None
         sink, self.mixer.sink = self.mixer.sink, None
-        if sink:
-            sink.close()
+        record_sink, self.mixer.record_sink = self.mixer.record_sink, None
+        for opened in (sink, record_sink):
+            if opened:
+                opened.close()
         def finish():                               # lets FFmpeg finish the file
             try:
                 proc.wait(timeout=20)
@@ -2903,10 +3081,6 @@ class Studio(Window):
                     setattr(replacement, attr, getattr(old, attr, getattr(replacement, attr)))
                 replacement.pick = old.pick
                 replacement.rig, replacement.send = old.rig, getattr(old, "send", 0.0)
-                # Keep the configured VST chain when a physical device returns;
-                # moving it under the channel locks avoids closing a host still in use.
-                from vst_host import transfer_channel_vst_chain
-                transfer_channel_vst_chain(old, replacement)
                 self.mixer.set_channel(key, replacement)
                 item["channel"] = replacement
 
@@ -2916,12 +3090,20 @@ class Studio(Window):
         lost = {n for n in wanted if n and not n.startswith("(") and n not in here}
         lost |= {c.name for _k, c in self.mixer.channel_snapshot() if c.name and not c.alive}
         now = time.monotonic()
+        # Warn only about a device that was here since the app started, not one that was never plugged in.
+        self.seen_inputs = getattr(self, "seen_inputs", set()) | set(here)
+        lost &= self.seen_inputs
+        if (getattr(self, "lost_inputs", set()) - lost) & set(here):
+            self.back_until = now + 5
+        self.lost_inputs = lost
         if not hasattr(self, "watch_start"):
             self.watch_start = now
         if self.mixer.limit < 0.8:                  # limiter is cutting about 2 dB or more
             self.loud_until = now + 3
         if lost:
             state, text = "lost", "⚠ DISCONNECTED: " + ", ".join(sorted(lost))
+        elif now < getattr(self, "back_until", 0):
+            state, text = "back", "✓ Connected"
         elif now - max(self.mixer.heard, self.watch_start) > 10:
             state, text = "silent", "⚠ NO SOUND for 10 seconds. Check the mixer, cable and MASTER fader."
         elif now < getattr(self, "loud_until", 0):
@@ -2933,9 +3115,9 @@ class Studio(Window):
         self.sound_state = (state, text)
         for label in (self.mixer_status, self.status):
             label.setText(text)
-        color = {"lost": "#c62828", "silent": "#c62828", "loud": "#b26a00", "ok": "#1f7a45"}[state]
+        color = {"lost": "#c62828", "silent": "#c62828", "loud": "#b26a00", "ok": "#1f7a45", "back": "#1f7a45"}[state]
         self.mixer_status.setStyleSheet(f"background:{color};color:white;font-weight:700;padding:5px")
-        self.open_mixer_button.setText("🎚  Mixer" if state == "ok" else "⚠  Mixer")
+        self.open_mixer_button.setText("🎚  Mixer" if state in ("ok", "back") else "⚠  Mixer")
 
     def sound_problem(self):
         mic = self.mixer.channels.get("mic")
@@ -3005,11 +3187,13 @@ class Studio(Window):
                     self.tries += 1
                     self.retry_at = time.monotonic() + 5 * self.tries
                     self.status.setText(f"Connection lost. Reconnecting, try {self.tries} of 5. Press Stop to cancel.")
-            elif not self.ready and self.mixer.sink is None:
+            elif not self.ready and self.mixer.sink is None and self.mode == "LIVE":
                 self.status.setText("Starting… wait for Recording before you talk.")
             else:
-                if not self.ready:                          # FFmpeg now receives the sound
-                    self.ready, self.since = True, time.monotonic()
+                if not self.ready and self.mixer.sink is not None:     # FFmpeg now receives the sound
+                    self.ready = True
+                    if self.mode == "LIVE":             # a recording counts from the click
+                        self.since = time.monotonic()
                 if self.note.startswith("Saved"):
                     self.paint(self.buttons[1], f"● Recording {cl.clock(time.monotonic() - self.since)}", True)
                 self.status.setText(f"{self.mode} {cl.clock(time.monotonic() - self.since)}"
@@ -3036,6 +3220,7 @@ class Studio(Window):
             self.overlay.full = False
             self.overlay.resize(self.small_box)
         self.mixer.alive = False
+        self.mixer.router.close()
         if self.mixer.phones:
             self.mixer.phones.alive = False
         for _key, channel in self.mixer.channel_snapshot():
@@ -3068,15 +3253,19 @@ def video_encoder():
     return _VIDEO_ENCODER
 
 
-def encoder(cfg, size, port, record, url):
+def encoder(cfg, size, port, record, url, record_port=None):
     """FFmpeg command: pictures arrive on stdin, mixed sound on a local socket."""
     rate = int(cfg["vbitrate"])
     codec = video_encoder()
     cmd = [cl.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
            "-thread_queue_size", "64", "-probesize", "32", "-analyzeduration", "0", "-f", "rawvideo",
            "-pix_fmt", "bgra", "-video_size", f"{size[0]}x{size[1]}", "-framerate", "30", "-i", "pipe:0",
-           "-thread_queue_size", "1024", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{port}",
-           "-map", "0:v", "-map", "1:a", "-c:v", codec]
+           ]
+    split = bool(record and url and record_port)     # live and recording get their own sound
+    for number in ([port, record_port] if split else [port]):
+        cmd += ["-thread_queue_size", "1024", "-probesize", "32", "-analyzeduration", "0",
+                "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{number}"]
+    cmd += ["-map", "0:v", "-map", "1:a"] + (["-map", "2:a"] if split else []) + ["-c:v", codec]
     if codec == "h264_nvenc":
         # Low-latency CBR NVENC: keep lookahead/AQ off to minimize frame delay.
         cmd += ["-preset", "p4", "-tune", "ll", "-rc", "cbr", "-rc-lookahead", "0",
@@ -3092,7 +3281,9 @@ def encoder(cfg, size, port, record, url):
     muxer = cl.recording_format(cfg)[1]
     if record and url:
         safe = lambda text: "".join("\\" + ch if ch in "[]|'" else ch for ch in text)
-        return cmd + ["-f", "tee", f"[f={muxer}]{safe(Path(record).as_posix())}|[f=flv]{safe(url)}"]
+        live_pick, record_pick = ("select=\\'v,a:0\\':", "select=\\'v,a:1\\':") if split else ("", "")
+        return cmd + ["-f", "tee", f"[{record_pick}f={muxer}]{safe(Path(record).as_posix())}|"
+                                   f"[{live_pick}f=flv]{safe(url)}"]
     return cmd + (["-f", muxer, str(record)] if record else ["-f", "flv", url])
 
 

@@ -1,15 +1,19 @@
 """Menu bar for Camera & Live and the Audio Mixer. Every item runs something the app already does."""
+from string import Template
+
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QMenuBar, QMessageBox, QPushButton
 
-STYLE = ("QMenuBar{background:#1f2228;color:#e6e7ea;padding:2px}QMenuBar::item{padding:4px 10px}"
-         "QMenuBar::item:selected{background:#3864c8}QMenu{background:#272a31;color:#e6e7ea;border:1px solid #40444f}"
-         "QMenu::item{padding:5px 24px}QMenu::item:selected{background:#3864c8}QMenu::item:disabled{color:#777c86}")
+STYLE = Template("QMenuBar{background:$PANEL;color:$FG;padding:2px}QMenuBar::item{padding:4px 10px}"
+                 "QMenuBar::item:selected{background:$ACCENT;color:$ON_ACCENT}"
+                 "QMenu{background:$CARD;color:$FG;border:1px solid $BORDER}"
+                 "QMenu::item{padding:5px 24px}QMenu::item:selected{background:$ACCENT;color:$ON_ACCENT}"
+                 "QMenu::item:disabled{color:$MUTED}")
 # Header buttons that now live in the menus, so the mixer header has room for its status.
 MOVED = ("Default", "Beta test")
 
 
-def install(studio):
+def install(studio, colors):
     mixer = studio.mixer_window
     buttons = {}
     for window in (studio, mixer):
@@ -27,7 +31,7 @@ def install(studio):
         mixer.activateWindow()
 
     def build(bar, window):
-        bar.setStyleSheet(STYLE)
+        bar.setStyleSheet(STYLE.substitute(colors))
         file = bar.addMenu("File")
         press(file, "Record", "Record")
         press(file, "Go live on Facebook")

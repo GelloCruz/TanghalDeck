@@ -35,6 +35,7 @@ import midi_control
 import stage_display
 import event_tools
 import dashboard_menu
+import live_theme
 import performance
 import gpu_lyrics
 from collections import OrderedDict
@@ -167,6 +168,17 @@ def apply_appearance(root, settings):
         root.tk.call("tk", "scaling", float(root.tk.call("tk", "scaling")) * scale)
     except Exception as e:
         print("Could not set text size:", e)
+    style_widgets(root)
+    icon = APP_DIR / "icon.ico"
+    if icon.exists():
+        try:
+            root.iconbitmap(default=str(icon))
+        except Exception:
+            pass
+
+
+def style_widgets(root):
+    """The colours of the window itself and of the themed dropdowns and scrollbars."""
     root.configure(bg=BG)
     try:  # themed dropdowns (font lists)
         st = ttk.Style(root)
@@ -189,12 +201,7 @@ def apply_appearance(root, settings):
         root.option_add("*TCombobox*Listbox.selectForeground", ON_ACCENT)
     except Exception as e:
         print("Could not style dropdowns:", e)
-    icon = APP_DIR / "icon.ico"
-    if icon.exists():
-        try:
-            root.iconbitmap(default=str(icon))
-        except Exception:
-            pass
+
 
 if getattr(sys, "frozen", False):  # keep user data writable and safe across app upgrades
     APP_DIR = Path(sys.executable).resolve().parent
@@ -2351,6 +2358,8 @@ class DisplayWindow:
         self.win.bind("<Right>", lambda e: self.app.lyrics_step(1))
         self.win.bind("<space>", lambda e: self.app.lyrics_step(1))
         self.win.bind("<Left>", lambda e: self.app.lyrics_step(-1))
+        self.win.bind("<Down>", lambda e: self.app.lyrics_step(1))
+        self.win.bind("<Up>", lambda e: self.app.lyrics_step(-1))
         self.draw_lyrics()
         self.animate_lyrics()
 
@@ -3140,6 +3149,14 @@ class PptController(threading.Thread):
 SONG_BG_KEYS = ("mode", "background", "effect", "image", "bg_media", "brightness", "contrast",
                 "saturation", "softness", "effect_opacity", "motion_speed")
 
+# Text and animation settings, saved per song together with the background.
+TEXT_STYLE_DEFAULTS = {
+    "text_color": "#ffffff", "title_color": "#ffd166", "font_size": 42, "font": "Segoe UI",
+    "lyrics_in_effect": "Fade In", "lyrics_out_effect": "Fade Out", "lyrics_direction": "Left",
+    "auto_transition": False, "lyrics_in_duration": 650, "lyrics_out_duration": 350,
+    "lyrics_in_delay": 0, "lyrics_out_delay": 0}
+SONG_STYLE_KEYS = SONG_BG_KEYS + tuple(TEXT_STYLE_DEFAULTS)
+
 
 class PreviewWorker(threading.Thread):
     """Takes the screenshots for the live previews and builds the small pictures on a background
@@ -3485,8 +3502,9 @@ class App:
                       relief="flat", bd=0, cursor="hand2", highlightthickness=0,
                       font=(UI_FONT, 13 if big else 10, "bold" if big else "normal"),
                       padx=13 if small else 18, pady=10 if big else 6, width=width or 0)
-        b.bind("<Enter>", lambda e: b.config(bg=hover))
-        b.bind("<Leave>", lambda e: b.config(bg=bg))
+        b.tones = (bg, hover)
+        b.bind("<Enter>", lambda e: b.config(bg=b.tones[1]))
+        b.bind("<Leave>", lambda e: b.config(bg=b.tones[0]))
         return b
 
     def card(self, parent, **pack):
@@ -3501,8 +3519,9 @@ class App:
         bg, fg = (ACCENT, ON_ACCENT) if on else (BTN, FG)
         hover = ACCENT if on else BTN_HOVER
         b.config(bg=bg, fg=fg, activebackground=hover, activeforeground=fg)
-        b.bind("<Enter>", lambda e: b.config(bg=hover))
-        b.bind("<Leave>", lambda e: b.config(bg=bg))
+        b.tones = (bg, hover)
+        b.bind("<Enter>", lambda e: b.config(bg=b.tones[1]))
+        b.bind("<Leave>", lambda e: b.config(bg=b.tones[0]))
 
     def section_head(self, box, title):
         """Title strip of a card, with a small accent marker."""
@@ -3637,6 +3656,7 @@ class App:
         add("MIDI Control", self.open_midi_control)
         group("Camera")
         add("●  Camera & Live", lambda: open_camera(self))
+        add("✂  Hulma AI Editor", open_editor)
         add("Close all", self.close_all, danger=True)
         flow(bar, tools, right=1, pady=5)
 
@@ -4930,11 +4950,11 @@ class App:
 
 
     def style_for(self, song):
-        """The shared lyrics style, with this song's own background on top."""
+        """The shared lyrics style, with this song's own settings on top."""
         style = dict(self.lyrics_style)
         if self._editing_song is not None and song is self._editing_song:
             return style                          # open in the settings window: show it live
-        if self._default_bg is not None:
+        if self._default_bg is not None and self._editing_song is not None:
             style.update(self._default_bg)        # the settings window holds another song's values
         if song:
             style.update(song.get("bg") or {})
@@ -6078,7 +6098,7 @@ class App:
         ui_combo.bind("<<ComboboxSelected>>", update_preview)
         dg_combo.bind("<<ComboboxSelected>>", update_preview)
         update_preview()
-        tk.Label(f, text="Theme, fonts and text size apply after the app restarts. You will be asked when you save.",
+        tk.Label(f, text="The theme changes as soon as you save. Fonts and text size apply after the app restarts.",
                  bg=CARD, fg=MUTED, font=(UI_FONT, 9), anchor="w", justify="left", wraplength=540).pack(fill="x", padx=10, pady=(0, 10))
 
         f = section("Files & folders")
@@ -6181,13 +6201,13 @@ class App:
             s.set("timer_volume", int(v["timer_vol"].get()))
             s.set("media_volume", int(v["media_vol"].get()))
             s.set("media_muted", bool(v["muted"].get()))
-            before = (theme_name(s.get("theme")), s.get("ui_font"), s.get("digits_font"), s.get("text_scale"))
+            before = (s.get("ui_font"), s.get("digits_font"), s.get("text_scale"))
             scale_value = next((n for n, label in SCALE_CHOICES if label == v["scale"].get()), 100)
             s.set("theme", v["theme"].get())
             s.set("ui_font", v["ui_font"].get() or DEFAULT_UI_FONT)
             s.set("digits_font", v["digits_font"].get() or DEFAULT_DIGITS_FONT)
             s.set("text_scale", scale_value)
-            appearance_changed = before != (theme_name(s.get("theme")), s.get("ui_font"), s.get("digits_font"), s.get("text_scale"))
+            appearance_changed = before != (s.get("ui_font"), s.get("digits_font"), s.get("text_scale"))
             err = s.save()
             self.apply_settings()
             if err:
@@ -6226,6 +6246,7 @@ class App:
 
     def apply_settings(self):
         s = self.settings
+        live_theme.switch(self, sys.modules[__name__], theme_name(s.get("theme")))
         self.sound.set(s.get("timer_sound"))
         for key, box in getattr(self, "timer_pickers", []):
             box.set(s.get(key))
@@ -6321,6 +6342,12 @@ def open_camera(app):
     share_test_screens(app, proc, {})
 
 
+def open_editor():
+    """The video editor also runs as its own program, so exporting cannot freeze the dashboard."""
+    program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+    subprocess.Popen(program + ["--editor"])
+
+
 # the rest of App lives in the app_*.py files
 import app_parts, app_ppt, app_lyrics, app_media, app_timer
 app_parts.adopt(App, globals(), app_ppt.PptPages, app_lyrics.LyricsPages, app_media.MediaPages, app_timer.TimerPages)
@@ -6331,6 +6358,10 @@ if __name__ == "__main__":
         name = Settings(SETTINGS_FILE).get("theme")
         colors = THEMES[theme_name(name)]
         camera_qt.main(sys.argv[2], grab_hidden_window, colors)
+    if sys.argv[1:2] == ["--editor"]:
+        import hulma
+        import hulma_editor
+        hulma_editor.main()
     if sys.argv[1:2] == ["--lyrics-gpu"]:
         gpu_lyrics.main(sys.argv[2:])
         raise SystemExit

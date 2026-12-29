@@ -116,7 +116,7 @@ class LyricsPages:
         try:
             self.lyrics_manager.configure(cursor="watch")
             self.lyrics_manager.update_idletasks()
-            missing = lyrics_transfer.export_file(path, songs, folders, self.lyrics_style, SONG_BG_KEYS)
+            missing = lyrics_transfer.export_file(path, songs, folders, self.lyrics_style, SONG_STYLE_KEYS)
         except Exception as e:
             messagebox.showerror("Export", f"Could not export.\n\n{e}", parent=self.lyrics_manager)
             return
@@ -304,11 +304,12 @@ class LyricsPages:
         self.fill_stage_picker()
         self.sync_stage_buttons()
         ctr=tk.Frame(right,bg=CARD); ctr.pack(fill="x",padx=12,pady=8)
+        self.copy_setting_button = self.btn(ctr,"Copy setting",self.copy_song_setting,small=True)
+        self.paste_setting_button = self.btn(ctr,"Paste setting",self.paste_song_setting,small=True)
         controls = [
-            self.btn(ctr,"◀ Previous",lambda:self.lyrics_step(-1),small=True),
-            self.btn(ctr,"Next ▶",lambda:self.lyrics_step(1),small=True,primary=True),
             self.btn(ctr,"Present song",self.present_selected_lyrics,small=True,primary=True),
-            self.btn(ctr,"Background & Effects",self.lyrics_background_settings,small=True)]
+            self.btn(ctr,"Background & Effects",self.lyrics_background_settings,small=True),
+            self.copy_setting_button, self.paste_setting_button]
 
         def arrange_controls(e):
             columns = 4 if e.width >= 560 else 2
@@ -326,6 +327,7 @@ class LyricsPages:
         slides = tk.Frame(panes, bg=CARD)
         self.lyrics_slides_title = tk.Label(slides, bg=CARD, fg=MUTED, font=(UI_FONT, 10, "bold"))
         self.lyrics_slides_title.pack(anchor="w", padx=10, pady=(12, 5))
+        self.lyrics_nav(slides).pack(side="bottom", fill="x", padx=7, pady=(0, 10))
         bar = ttk.Scrollbar(slides, orient="vertical")
         bar.pack(side="right", fill="y", pady=(0, 10))
         self.lyrics_slides = tk.Text(slides, bg=INPUT, fg=FG, relief="flat", wrap="word", width=1, height=1,
@@ -334,7 +336,8 @@ class LyricsPages:
         self.lyrics_slides.pack(fill="both", expand=True, padx=(10, 0), pady=(0, 10))
         bar.config(command=self.lyrics_slides.yview)
         self.lyrics_parts = dict(panes=panes, songs=left, preview=right, slides=slides,
-                                 stage=stage_row, controls=ctr, narrow=False)
+                                 stage=stage_row, controls=ctr, narrow=False,
+                                 nav=self.lyrics_nav(right))     # used when the slides panel is hidden
         self._lyrics_slides_key = None
 
         def arrange_panes(e):
@@ -343,6 +346,10 @@ class LyricsPages:
                 self.apply_lyrics_layout()
         panes.bind("<Configure>", arrange_panes)
         self.apply_lyrics_layout()
+        for key, delta in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
+            win.bind(key, lambda e, d=delta: self.lyrics_key(e, d))
+        win.bind("<Button-1>", lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Combobox, str))
+                 else win.focus_set(), add="+")
         self.watch_lyric_slides()
         self.refresh_lyrics_list()
         self.animate_lyrics_manager_preview()
@@ -647,12 +654,13 @@ class LyricsPages:
     def toggle_lyric_song(self, index):
         self.lyrics_selected_index = index
         self.lyrics_expanded_index = None if self.lyrics_expanded_index == index else index
-        self.lyrics_page = 0
+        self.lyrics_manager.focus_set()
         self.refresh_lyrics_list()
         self.draw_lyrics_manager_preview()
 
     def select_lyric_section(self, index, page):
         """Select a lyric card, preview it, and immediately update the target display."""
+        self.lyrics_manager.focus_set()
         self.lyrics_selected_index = index
         self.lyrics_expanded_index = index
         self.lyrics_page = page
@@ -702,7 +710,14 @@ class LyricsPages:
         return self.lyrics_selected_index if self.lyrics_selected_index in getattr(self, "lyrics_filtered", []) else None
 
     def preview_selected_lyrics(self):
-        self.lyrics_page = 0
+        """Start at slide 1 only for a different song; a song being presented stays on its slide."""
+        song = self.selected_song()
+        live = next((d for d in self.windows.values() if d.mode == "lyrics"), None)
+        if live is not None and song is not None and live.arg.get("song") is song:
+            self.lyrics_page = live.lyrics_page
+        elif song is not getattr(self, "_page_song", None):
+            self.lyrics_page = 0
+        self._page_song = song
         self.draw_lyrics_manager_preview()
 
     def edit_lyric_dialog(self, song=None):
@@ -934,10 +949,69 @@ class LyricsPages:
             self.trash_song(self.lyrics_songs[i],"Main PC")
             self.lyrics_songs.pop(i); self.save_lyrics(); self.refresh_lyrics_list()
 
+    # ---------- copy / paste a song's settings ----------
+    def style_values(self, style):
+        """Everything a song can have of its own, taken from `style`."""
+        base = {k: "" if k in ("image", "bg_media") else 100 for k in SONG_BG_KEYS}
+        base.update(mode="Praise", background="#10091f", effect="Praise - Revival Fire",
+                    **TEXT_STYLE_DEFAULTS)
+        return {k: style.get(k, v) for k, v in base.items()}
+
+    def copy_song_setting(self):
+        song = self.selected_song()
+        if song is None:
+            messagebox.showinfo("Copy setting", "Select a song first.", parent=self.lyrics_manager)
+            return
+        self._copied_setting = self.style_values(self.style_for(song))
+        self.flash_button(self.copy_setting_button, "✓ Copied")
+
+    def paste_song_setting(self):
+        song = self.selected_song()
+        copied = getattr(self, "_copied_setting", None)
+        if song is None or copied is None:
+            messagebox.showinfo("Paste setting", "Click Copy setting on a song first, then select "
+                                "the song to paste it to.", parent=self.lyrics_manager)
+            return
+        previous = song.get("bg")
+        song["bg"] = dict(copied)
+        if not self.save_lyrics():
+            if previous is None:
+                song.pop("bg", None)
+            else:
+                song["bg"] = previous
+            return
+        self.refresh_lyrics_display()
+        self.draw_lyrics_manager_preview()
+        self.flash_button(self.paste_setting_button, "✓ Pasted")
+
+    def flash_button(self, button, text):
+        label = getattr(button, "_label", None) or button.cget("text")
+        button._label = label
+        button.config(text=text)
+        button.after(1200, lambda: button.winfo_exists() and button.config(text=label))
+
+    # ---------- keyboard and Previous / Next ----------
+    def lyrics_key(self, event, delta):
+        widget = event.widget
+        if isinstance(widget, (tk.Spinbox, ttk.Combobox)):
+            return None
+        if isinstance(widget, tk.Entry) and event.keysym in ("Left", "Right"):
+            return None                       # keeps the text cursor working in the search box
+        self.lyrics_step(delta)
+        return "break"
+
+    def lyrics_nav(self, parent):
+        row = tk.Frame(parent, bg=CARD)
+        for column, (text, delta) in enumerate((("◀ Previous", -1), ("Next ▶", 1))):
+            button = self.btn(row, text, lambda d=delta: self.lyrics_step(d), big=True, primary=delta > 0)
+            button.config(padx=4, pady=14)
+            button.grid(row=0, column=column, sticky="ew", padx=3)
+            row.grid_columnconfigure(column, weight=1, uniform="lyric-nav")
+        return row
+
     def lyrics_background_settings(self):
         song = self.selected_song()
-        self._default_bg = {k: self.lyrics_style.get(k, "" if k in ("image", "bg_media") else 100)
-                            for k in SONG_BG_KEYS}
+        self._default_bg = self.style_values(self.lyrics_style)
         self._editing_song = song
         opened_style = json.loads(json.dumps(self.lyrics_style))     # for Cancel
         saved = [False]
@@ -1423,7 +1497,7 @@ class LyricsPages:
                     auto_transition=auto_transition_var.get(),
                     **{key: int(value.get()) for key, value in anim_vars.items()},
                 )
-                chosen_bg = {k: self.lyrics_style[k] for k in SONG_BG_KEYS if k in self.lyrics_style}
+                chosen_bg = self.style_values(self.lyrics_style)
                 if target == "all":
                     own = [(x, x["bg"]) for x in self.lyrics_songs if "bg" in x]
                     for x, _ in own:
@@ -1461,8 +1535,8 @@ class LyricsPages:
                 messagebox.showerror("Background settings", f"Could not apply settings: {exc}", parent=win)
 
         def apply_all():
-            if messagebox.askyesno("Apply to all songs", "Use this background and these effects for ALL songs?\n\n"
-                                   "Songs lose their own backgrounds.", parent=win):
+            if messagebox.askyesno("Apply to all songs", "Use these background, text and animation settings for ALL songs?\n\n"
+                                   "Songs lose their own settings.", parent=win):
                 apply("all")
 
         self.btn(footer, "Apply to all songs", apply_all).pack(side="top", fill="x", padx=14, pady=(9, 0))
@@ -1478,7 +1552,7 @@ class LyricsPages:
         return {"effects": {m: effects_for_mode(m) for m in ("Praise", "Worship")},
                 "mode_defaults": DEFAULT_EFFECT_BY_MODE, "fonts": fonts,
                 "in_effects": ["None"] + LYRICS_ENTRANCE_EFFECTS, "out_effects": ["None"] + LYRICS_EXIT_EFFECTS,
-                "bg_keys": list(SONG_BG_KEYS), "style_file": LYRICS_STYLE_FILE}
+                "bg_keys": list(SONG_STYLE_KEYS), "style_file": LYRICS_STYLE_FILE}
 
     def refresh_lyrics_display(self):
         for d in self.windows.values():
@@ -1510,7 +1584,8 @@ class LyricsPages:
             total=len([x for x in re.split(r"\n\s*\n",song.get("lyrics","").strip()) if x.strip()])
         if total <= 0:
             return
-        self.lyrics_page=max(0,min(total-1,self.lyrics_page+delta))
+        current = active[0].lyrics_page if active else self.lyrics_page     # count from what is on screen
+        self.lyrics_page=max(0,min(total-1,current+delta))
         for display in active:
             display.lyrics_page=self.lyrics_page
             display.draw_lyrics()
@@ -1556,6 +1631,10 @@ class LyricsPages:
                 else:
                     panes.add(part, minsize=220, width=max(220, min(340, int(width * .28))), stretch="never")
                 part.lift()
+        if get("lyrics_show_slides"):
+            p["nav"].pack_forget()
+        else:
+            p["nav"].pack(fill="x", padx=9, pady=(0, 8), side="bottom", before=p["controls"])
         if get("lyrics_show_stage"):
             p["stage"].pack(fill="x", padx=12, pady=(0, 8), side="bottom", before=p["controls"])
         else:

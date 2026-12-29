@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from pathlib import Path
 import asio_capture
+import universal_audio
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 PW, PH = 960, 540
@@ -229,7 +230,6 @@ class Channel:
         self.gain, self.levels, self.ready, self.proc = 1.0, [-60.0, -60.0], False, None
         # Buffer short Windows/WASAPI scheduling delays without unbounded latency.
         self.chunks = collections.deque(maxlen=32)
-        self.dropped_chunks = 0
         self.alive = bool(name)
         self.count, self.pick, self.trim = 0, (0, 1), None   # inputs, streamed pair (None: all), volume per input
         self.input_levels = []
@@ -253,8 +253,6 @@ class Channel:
         self._lp_high = None
         self._gate_gain = 1.0
         self._comp_gain = 1.0
-        self.vst_chain = None
-        self._vst_lock = threading.RLock()
         self.thread = None
         self._stop_event = threading.Event()
         self.reconnect_attempts = 0
@@ -268,11 +266,6 @@ class Channel:
     heard_at = None             # when the device last delivered sound
     feeds = ()                  # (input number, channel): one capture shared by one strip per input
 
-    def set_vst_chain(self, chain):
-        """Swap effect chains only between capture blocks; safely retire the old chain."""
-        from vst_host import replace_channel_vst_chain
-        replace_channel_vst_chain(self, chain)
-
     def take(self, numpy, data):
         self.heard_at = time.monotonic()
         if self._recovering:
@@ -281,28 +274,20 @@ class Channel:
             self._recovering = False
             self.reconnect_attempts = 0
         if self.feeds:
-            # Keep child strips synchronized with the physical source. If the
-            # interface disconnects or returns with fewer channels, clear old
-            # queued samples so a removed input cannot leak stale audio.
+            if not self.alive:
+                return
             data = numpy.asarray(data, dtype="float32")
-            data = data.reshape(len(data), -1) if data.size else numpy.empty((0, 0), dtype="float32")
-            self.count = data.shape[1]
+            data = data.reshape(len(data), -1)
+            self.count = data.shape[1]      # the app gives any new input its own strip
             for index, child in self.feeds:
-                child.alive = bool(self.alive and index < data.shape[1])
+                # An input the device no longer has goes quiet. It must never carry a neighbour's sound.
+                child.alive = index < data.shape[1]     # alive only once sound really arrives
                 if child.alive:
                     child.take(numpy, data[:, index])
-                else:
-                    child.chunks.clear()
-                    child.levels = [-60.0, -60.0]
-                    child.input_levels = []
             return
         # Some Windows audio drivers return mono even when stereo was requested.
         # Normalize every source to two channels before the mixer combines it.
         data = numpy.asarray(data, dtype="float32")
-        # Driver glitches can occasionally deliver NaN/Inf samples. Keep them
-        # out of VSTs, meters, encoders and the master limiter.
-        if data.size and not numpy.isfinite(data).all():
-            data = numpy.nan_to_num(data, copy=True, nan=0.0, posinf=1.0, neginf=-1.0)
         if data.ndim == 2 and data.shape[1] >= 2:
             self.count = data.shape[1]
             if self.trim:
@@ -312,7 +297,14 @@ class Channel:
             if self.pick is None:
                 data = data.sum(axis=1)             # every input mixed together
             else:
-                data = data[:, [min(p, self.count - 1) for p in self.pick]]
+                # Never silently remap a saved stereo pair to a different physical
+                # input after a device reconnects with fewer channels. Keep it silent
+                # until the selected pair is available again.
+                selected = tuple(int(p) for p in self.pick)
+                if min(selected) < 0 or max(selected) >= self.count:
+                    data = numpy.zeros((len(data), 2), dtype="float32")
+                else:
+                    data = data[:, selected]
         if data.ndim == 1:
             data = numpy.column_stack((data, data))
         elif data.ndim == 2 and data.shape[1] == 1:
@@ -328,13 +320,6 @@ class Channel:
                 data = numpy.repeat(data[:, [0 if left > right else 1]], 2, axis=1)
         if self.rig and len(data):
             data = self.rig.process(numpy, data)
-        if len(data):
-            # Serialize processing with chain replacement so the UI can never
-            # close a native bridge while the capture thread is using it.
-            with self._vst_lock:
-                chain = self.vst_chain
-                if chain is not None:
-                    data = chain.process(data)
         data = self.apply_amp(numpy, data) * self.gain
         # Constant-power style balance control; zero is bit-for-bit neutral.
         pan = max(-1.0, min(1.0, float(self.pan)))
@@ -351,9 +336,7 @@ class Channel:
             if peaks.max() >= 0.99:
                 self.clipped = True
             self.levels = [max(-60.0, 20 * math.log10(float(p) + 1e-9)) for p in peaks]
-        if len(self.chunks) == self.chunks.maxlen:
-            self.dropped_chunks = getattr(self, "dropped_chunks", 0) + 1
-        self.chunks.append(data)  # deque drops the oldest block to keep latency bounded
+        self.chunks.append(data)
 
     # repeats: (milliseconds, how much feeds back, how loud)
     REPEATS = {"Echo": (300, 0.45, 0.5), "Big hall echo": (450, 0.6, 0.55),
@@ -624,6 +607,12 @@ class Channel:
         if self.source.startswith(asio_capture.PREFIX):
             asio_capture.capture(self.source, lambda: self.alive, lambda data: self.take(numpy, data))
             return
+        if self.source.startswith(universal_audio.PORTAUDIO_PREFIX):
+            universal_audio.capture_portaudio(
+                self.source[len(universal_audio.PORTAUDIO_PREFIX):],
+                lambda: self.alive, lambda data: self.take(numpy, data),
+                sample_rate=48000, blocksize=CHUNK)
+            return
         # Prefer WASAPI via SoundCard for microphones. Unlike DirectShow, this
         # captures from Windows' shared audio engine and avoids many USB/headset
         # driver timestamp and buffer glitches. Capture small, steady 48 kHz blocks
@@ -642,7 +631,13 @@ class Channel:
                 device = matches[0]
         if device is not None:
             try:
-                with device.recorder(samplerate=48000, channels=max(2, device.channels)) as rec:
+                # SoundCard must be asked for channels the endpoint actually exposes.
+                # Requesting stereo from a mono Realtek/USB microphone can make WASAPI
+                # reject the stream (and needlessly send us into the DirectShow fallback).
+                channels = int(device.channels)
+                if channels < 1:
+                    raise RuntimeError(f"The selected microphone reports {channels} input channels")
+                with device.recorder(samplerate=48000, channels=channels) as rec:
                     while self.alive:
                         data = rec.record(numframes=CHUNK)
                         if data is None or len(data) == 0:
@@ -654,23 +649,50 @@ class Channel:
                     return
                 self.errors.append(f"WASAPI microphone fallback ({self.name}): {wasapi_error}")
         # DirectShow fallback for devices not exposed by WASAPI/SoundCard.
+        # Drain stderr concurrently: leaving a child-process stderr pipe unread can
+        # block FFmpeg and make a failed capture look like a hung device.
         self.proc = subprocess.Popen(
             [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-thread_queue_size", "512",
              "-f", "dshow", "-rtbufsize", "128M", "-audio_buffer_size", "50",
              "-i", "audio=" + self.source, "-vn", "-ac", "2", "-ar", "48000",
              "-f", "f32le", "pipe:1"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        stderr_chunks = []
+        def drain_stderr():
+            try:
+                while True:
+                    chunk = self.proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    stderr_chunks.append(chunk)
+                    # Keep diagnostics bounded if a driver repeatedly emits warnings.
+                    if sum(map(len, stderr_chunks)) > 16384:
+                        stderr_chunks[:] = [b"".join(stderr_chunks)[-8192:]]
+            except (AttributeError, OSError, ValueError):
+                pass
+        stderr_thread = threading.Thread(target=drain_stderr, name="audio-capture-stderr", daemon=True)
+        stderr_thread.start()
         while self.alive:
             raw = self.proc.stdout.read(CHUNK * 8)
             if len(raw) < CHUNK * 8:
                 break
             self.take(numpy, numpy.frombuffer(raw, "<f4").reshape(-1, 2))
         if self.alive:
-            code = self.proc.poll()
-            reason = ""
-            if code is not None and self.proc.stderr:
-                reason = self.proc.stderr.read().decode("utf-8", "replace").strip()
-            raise RuntimeError(f"DirectShow capture ended (exit={code}): {reason[-200:]}")
+            # EOF should normally mean FFmpeg has exited. Some drivers leave the
+            # process alive after closing the stream, so bound the wait and reap it.
+            try:
+                code = self.proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                try:
+                    code = self.proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    code = self.proc.wait(timeout=1.0)
+            stderr_thread.join(timeout=0.5)
+            reason = b"".join(stderr_chunks).decode("utf-8", "replace").strip()
+            detail = reason[-200:] if reason else "the device stream closed without an FFmpeg error message"
+            raise RuntimeError(f"DirectShow capture ended (exit={code}): {detail}")
 
     def _cleanup_process(self):
         proc, self.proc = self.proc, None
@@ -761,7 +783,13 @@ class Headphones(threading.Thread):
 
 class Mixer:
     phones, mute_all = None, False
+    held = None                 # sound kept while FFmpeg is still starting a recording
     bus = None                  # shared reverb and loudness meter (mixer_view.Bus)
+    router = None               # Master and Monitor outputs (audio_outputs.Router)
+    errors = None
+    sink_bus = "stream"         # the mix that goes to `sink`: "stream", or "record" when not live
+    record_sink = None          # second FFmpeg input, used when live and recording together
+    record_held = None          # REC sound waiting for that second input to connect
 
     """Adds the channels together at a steady pace and sends the result to FFmpeg."""
     def __init__(self):
@@ -789,6 +817,12 @@ class Mixer:
 
     def run(self):
         import numpy
+        from audio_bus_engine import AudioBusEngine, EngineConfig, StripState
+        from audio_outputs import DriftBuffer
+        from feedback import FeedbackSuppressor
+        howl, record_backlog, record_limit = {}, collections.deque(), 1.0
+        engine = AudioBusEngine(EngineConfig(block_size=CHUNK, feedback_guard=False))   # the limiter below protects
+        drift = {}                              # one drift buffer per input device
         period = CHUNK / 48000
         due = time.monotonic()
         while self.alive:
@@ -799,45 +833,74 @@ class Mixer:
             now = time.monotonic()
             if now - due > period:
                 due = now
-            total = numpy.zeros((CHUNK, 2), dtype="float32")
             channels = self.channel_snapshot()
-            send = numpy.zeros((CHUNK, 2), dtype="float32")
-            cue, any_solo = numpy.zeros((CHUNK, 2), dtype="float32"), False
-            for _key, ch in channels:
+            router = self.router
+            sends = {bus: numpy.zeros((CHUNK, 2), dtype="float32") for bus in ("stream", "record", "master")}
+            parts, any_solo = {}, False
+            for gone in set(drift) - {key for key, _ in channels}:
+                drift.pop(gone), howl.pop(gone, None), engine.remove_strip(gone)
+            for key, ch in channels:
                 inactive = getattr(ch, "muted", False)
                 solo = getattr(ch, "solo", False)
                 any_solo = any_solo or solo
-                # Pre-buffer four blocks to absorb small capture-thread delays.
-                if not ch.ready:
-                    if len(ch.chunks) >= 4:
-                        ch.ready = True
-                    else:
-                        continue
-                if ch.chunks:
-                    # Keep a safety buffer; trim only after a longer capture stall.
-                    if len(ch.chunks) > 8:
-                        while len(ch.chunks) > 6:
-                            ch.chunks.popleft()
-                    part = ch.chunks.popleft()  # drain even while muted; never replay stale audio
-                    if not inactive:
-                        if len(part) < CHUNK:
-                            padded = numpy.zeros((CHUNK, 2), dtype="float32")
-                            padded[:len(part)] = part
-                            part = padded
-                        elif len(part) > CHUNK:
-                            part = part[:CHUNK]
-                        total += part
-                        send += part * getattr(ch, "send", 0.0)
-                        if solo:                    # headphones only, the live mix is unchanged
-                            cue += part
+                entry = drift.get(key)
+                if entry is None or entry[0] is not ch:     # new or replaced input
+                    entry = drift[key] = (ch, DriftBuffer())
+                buffer = entry[1]
+                while ch.chunks:
+                    buffer.push(ch.chunks.popleft())        # drain even while muted; never replay stale audio
+                part = buffer.pull(CHUNK)
+                ch.ready = buffer.primed
+                if part is None or inactive:
+                    continue
+                if not getattr(ch, "loopback", False) and getattr(ch, "anti_feedback", True):
+                    guard = howl.get(key)
+                    if guard is None:
+                        guard = howl[key] = FeedbackSuppressor()
+                    part, tone = guard.process(part)        # before the buses, so every output is protected
+                    if tone and self.errors is not None:
+                        self.errors.append(f"Feedback cut at {tone:.0f} Hz ({getattr(ch, 'name', key)}).")
+                buses = ["stream"] if getattr(ch, "to_stream", True) else []
+                if getattr(ch, "to_record", True):
+                    buses.append("record")
+                if getattr(ch, "to_master", True):
+                    buses.append("master")
+                if solo:                                    # headphones only, the live mix is unchanged
+                    buses.append("monitor")
+                if router and getattr(ch, "loopback", False):
+                    # never play desktop audio back into the device it is being recorded from
+                    captured = ch.source if ch.source != SOUND_ON else getattr(self, "default_output", "")
+                    buses = [b for b in buses if not router.captured(b, captured)]
+                engine.configure_strip(str(key), StripState(buses=tuple(buses)))
+                parts[str(key)] = part
+                for bus in sends:
+                    if bus in buses:
+                        sends[bus] += part * getattr(ch, "send", 0.0)
+            if parts:
+                mixed = engine.process(parts)
+                total, main, cue, taped = mixed.stream, mixed.master, mixed.monitor, mixed.record
+            else:
+                total, main, cue, taped = (numpy.zeros((CHUNK, 2), dtype="float32") for _ in range(4))
             # Limiter: turn down at once when the sum is too loud, then recover slowly.
             if self.bus:
-                total += self.bus.reverb(numpy, send)
+                total += self.bus.reverb(numpy, sends["stream"])
+                main += self.bus.reverb(numpy, sends["master"], "master")
+                taped += self.bus.reverb(numpy, sends["record"], "record")
+            if self.sink_bus == "record":               # recording only: that one FFmpeg input gets the REC mix
+                total = taped.copy()
             self.auto_level(numpy, total)
             total *= self.volume
             peak = float(numpy.abs(total).max())
             self.limit = min(0.97 / peak if peak > 0.97 else 1.0, self.limit + 0.01)
             total *= self.limit
+            if router:
+                main = main * (self.auto_gain * self.volume)
+                main *= min(1.0, 0.97 / max(float(numpy.abs(main).max()), 1e-9))
+                heard = cue if any_solo else main
+                if self.mute_all:
+                    main, heard = numpy.zeros_like(main), numpy.zeros_like(heard)
+                router.send("master", main)
+                router.send("monitor", heard)
             self.levels = [max(-60.0, 20 * math.log10(float(p) + 1e-9)) for p in numpy.abs(total).max(axis=0)]
             if max(self.levels) > -50:
                 self.heard = time.monotonic()
@@ -854,10 +917,41 @@ class Mixer:
             if phones:
                 program = self.backlog[-1]          # the mix before the stream delay
                 phones.blocks.append(numpy.clip(cue if any_solo else program, -1, 1))
-            sink = self.sink
-            if sink:
+            sink, held = self.sink, self.held
+            record_sink, waiting = self.record_sink, self.record_held
+            if record_sink or waiting is not None:
+                taped = taped * (self.auto_gain * self.volume)
+                peak = float(numpy.abs(taped).max())
+                record_limit = min(0.97 / peak if peak > 0.97 else 1.0, record_limit + 0.01)
+                record_backlog.append(taped * record_limit)
+                while len(record_backlog) > self.delay + 1:
+                    record_backlog.popleft()
+                taped = record_backlog[0] if len(record_backlog) > self.delay else numpy.zeros_like(taped)
+                if self.mute_all:
+                    taped = numpy.zeros_like(taped)
+                block = (numpy.clip(taped, -1, 1) * 32767).astype("<i2").tobytes()
+                if record_sink:
+                    try:
+                        if waiting:                         # both files start on the same block
+                            record_sink.sendall(b"".join(waiting))
+                        self.record_held = None
+                        record_sink.sendall(block)
+                    except OSError:
+                        self.record_sink = None
+                elif sink or waiting:                       # count from when the stream sound began
+                    waiting.append(block)
+            else:
+                record_backlog.clear()
+            if sink or held is not None:
+                block = (numpy.clip(total, -1, 1) * 32767).astype("<i2").tobytes()
+                if not sink:
+                    held.append(block)
+                    continue
                 try:
-                    sink.sendall((numpy.clip(total, -1, 1) * 32767).astype("<i2").tobytes())
+                    if held:                        # first what was said since the click
+                        sink.sendall(b"".join(held))
+                    self.held = None
+                    sink.sendall(block)
                 except OSError:
                     self.sink = None
 
@@ -875,9 +969,9 @@ class Mixer:
             self.auto_gain += (wanted - self.auto_gain) * speed
         total *= self.auto_gain
 
-    def accept(self, server):
+    def accept(self, server, target="sink"):
         try:
-            self.sink = server.accept()[0]
+            setattr(self, target, server.accept()[0])
         except OSError:
             pass
         finally:

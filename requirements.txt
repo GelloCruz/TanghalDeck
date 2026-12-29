@@ -9,4 +9,11 @@ soundcard>=0.4.4
 PySide6
 cyndilib==0.1.4
 sounddevice>=0.5.1
-pedalboard>=0.9.17
+faster-whisper
+edge-tts
+pyttsx3
+opencv-python-headless
+rembg
+onnxruntime
+# Optional: accurate available/total RAM reporting for Hulma's adaptive AI runtime
+psutil>=5.9
