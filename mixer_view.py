@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDockWidget, QDoubleSpin
 
 import camera_live as cl
 import guitar_rig
+import vst_host
 
 KEEP = {"mute", "solo", "clip", "use"}   # "use" is shown and hidden by the disconnect check
 
@@ -681,6 +682,153 @@ def install(studio, header, strips):
         dialogs[name] = guitar_rig.RigDialog(window, name, rig_for(name))
         dialogs[name].show()
 
+    def open_vst(panel, key):
+        from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog,
+                                       QListWidget, QListWidgetItem, QMessageBox, QPushButton)
+
+        name = title(panel)
+        store = saved("vst_plugins")
+        current = [dict(item) for item in store.get(name, []) if isinstance(item, dict) and item.get("path")]
+        dialog = QDialog(window)
+        dialog.setWindowTitle(f"VST3 Effects — {name}")
+        dialog.resize(560, 360)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("VST3 effects are processed in order, from top to bottom."))
+        listing = QListWidget()
+        layout.addWidget(listing, 1)
+
+        def populate():
+            listing.clear()
+            channel = studio.mixer.channels.get(key)
+            chain = getattr(channel, "vst_chain", None)
+            runtime = {item.get("path", "").casefold(): item
+                       for item in getattr(chain, "plugins", []) if isinstance(item, dict)}
+            for entry in current:
+                path = entry["path"]
+                state = runtime.get(path.casefold(), {})
+                failed = bool(state.get("failed"))
+                enabled = bool(entry.get("enabled", True))
+                label = path.replace("/", "\\").rsplit("\\", 1)[-1]
+                if failed:
+                    label += "  [FAILED]"
+                elif not enabled:
+                    label += "  [OFF]"
+                item = QListWidgetItem(label)
+                item.setToolTip(path)
+                item.setData(Qt.UserRole, path)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+                listing.addItem(item)
+
+        def add_plugin():
+            path = QFileDialog.getExistingDirectory(dialog, "Choose a VST3 plugin bundle", "C:/Program Files/Common Files/VST3")
+            if not path:
+                return
+            if not path.lower().endswith(".vst3"):
+                QMessageBox.warning(dialog, "VST3", "Choose a folder ending in .vst3.")
+                return
+            if any(item["path"].lower() == path.lower() for item in current):
+                return
+            current.append({"path": path, "enabled": True})
+            populate()
+
+        def remove_plugin():
+            row = listing.currentRow()
+            if 0 <= row < len(current):
+                current.pop(row)
+                populate()
+                listing.setCurrentRow(min(row, len(current) - 1))
+
+        def move_plugin(offset):
+            row = listing.currentRow()
+            target = row + offset
+            if not (0 <= row < len(current) and 0 <= target < len(current)):
+                return
+            current[row], current[target] = current[target], current[row]
+            populate()
+            listing.setCurrentRow(target)
+
+        def scan_plugins():
+            found = vst_host.scan_vst3_plugins(cfg.get("vst3_folders", []))
+            have = {item["path"].lower() for item in current}
+            found = [item for item in found if item["path"].lower() not in have]
+            if not found:
+                QMessageBox.information(dialog, "VST3", "No new VST3 plugins found.")
+                return
+            labels = [f"{item['name']}  -  {item['path']}" for item in found]
+            choice, ok = QInputDialog.getItem(dialog, "Installed VST3 plugins", "Plugin:", labels, 0, False)
+            if ok:
+                current.append({"path": found[labels.index(choice)]["path"], "enabled": True})
+                populate()
+
+        def add_scan_folder():
+            folder = QFileDialog.getExistingDirectory(dialog, "Folder to include when scanning")
+            folders = cfg.setdefault("vst3_folders", [])
+            if folder and folder not in folders:
+                folders.append(folder)
+
+        def sync_checks():
+            # keep tick boxes when the list is rebuilt
+            for index in range(min(len(current), listing.count())):
+                current[index]["enabled"] = listing.item(index).checkState() == Qt.Checked
+
+        actions = QHBoxLayout()
+        scan = QPushButton("Scan Installed...")
+        folder_button = QPushButton("Add Scan Folder...")
+        scan.clicked.connect(lambda: (sync_checks(), scan_plugins()))
+        folder_button.clicked.connect(add_scan_folder)
+        actions.addWidget(scan)
+        actions.addWidget(folder_button)
+        add = QPushButton("Add VST3 Folder…")
+        remove = QPushButton("Remove Selected")
+        up = QPushButton("Move Up")
+        down = QPushButton("Move Down")
+        retry = QPushButton("Retry Failed")
+        retry.setToolTip("Restart failed VST3 plugin hosts without restarting TanghalDeck")
+
+        def retry_failed():
+            channel = studio.mixer.channels.get(key)
+            chain = getattr(channel, "vst_chain", None)
+            retry_method = getattr(chain, "retry_failed_plugins", None)
+            if not callable(retry_method):
+                QMessageBox.information(dialog, "VST3 Recovery", "No recoverable native VST3 failures on this channel.")
+                return
+            recovered, failures = retry_method()
+            if recovered:
+                QMessageBox.information(dialog, "VST3 Recovery", f"Recovered {recovered} plugin(s).")
+            elif failures:
+                QMessageBox.warning(dialog, "VST3 Recovery", "\n".join(failures[:8]))
+            else:
+                QMessageBox.information(dialog, "VST3 Recovery", "No failed enabled plugins to retry.")
+
+        retry.clicked.connect(retry_failed)
+        add.clicked.connect(lambda: (sync_checks(), add_plugin()))
+        remove.clicked.connect(lambda: (sync_checks(), remove_plugin()))
+        up.clicked.connect(lambda: (sync_checks(), move_plugin(-1)))
+        down.clicked.connect(lambda: (sync_checks(), move_plugin(1)))
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        actions.addWidget(up)
+        actions.addWidget(down)
+        actions.addWidget(retry)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        populate()
+        if dialog.exec() != QDialog.Accepted:
+            return
+        for index, entry in enumerate(current):
+            entry["enabled"] = listing.item(index).checkState() == Qt.Checked
+        store[name] = current
+        attach()
+        channel = studio.mixer.channels.get(key)
+        errors = getattr(getattr(channel, "vst_chain", None), "errors", [])
+        if errors:
+            QMessageBox.warning(dialog, "VST3 Plugin", "\n".join(errors[:8]))
+
     def refresh():
         value = bus.lufs()
         loudness.setText("-- LUFS" if value is None else f"{value:.1f} LUFS")
@@ -699,13 +847,18 @@ def install(studio, header, strips):
                 button.clicked.connect(lambda _=False, p=strip: open_rig(p))
                 strip.layout().insertWidget(strip.layout().indexOf(head) + 1, button)
                 button.setVisible(key not in ("spk", "mic"))      # not on Desktop Audio and Mic/Aux
+                vst_button = QPushButton("VST")
+                vst_button.setToolTip("Load and manage VST3 effects for this channel")
+                vst_button.clicked.connect(lambda _=False, p=strip, k=key: open_vst(p, k))
+                strip.layout().insertWidget(strip.layout().indexOf(head) + 2, vst_button)
+                vst_button.setVisible(key != "spk")
                 strip.inserts = Inserts(
                     lambda p=strip: saved("rigs").get(title(p)),
                     lambda p=strip: open_rig(p),
                     lambda p=strip: saved("sends").get(title(p), 0),
                     lambda v, p=strip: saved("sends").__setitem__(title(p), v),
                     lambda p=strip: title(p) in dialogs and dialogs[title(p)].load())
-                strip.layout().insertWidget(strip.layout().indexOf(head) + 2, strip.inserts)
+                strip.layout().insertWidget(strip.layout().indexOf(head) + 3, strip.inserts)
                 strip.eq = eq_for(key)
                 strip.layout().insertWidget(strip.layout().indexOf(head) + 1, strip.eq, 0, Qt.AlignHCenter)
             if getattr(strip, "inserts", None):
@@ -734,6 +887,13 @@ def install(studio, header, strips):
             if channel:
                 channel.send = saved("sends").get(title(strip), 0) / 100
                 channel.rig = rig_for(title(strip)) if title(strip) in saved("rigs") else None
+                entries = saved("vst_plugins").get(title(strip), [])
+                signature = tuple((str(item.get("path", "")), bool(item.get("enabled", True)))
+                                  for item in entries if isinstance(item, dict))
+                if getattr(channel, "_vst_signature", None) != signature:
+                    replacement = vst_host.create_chain(entries) if entries else None
+                    channel.set_vst_chain(replacement)
+                    channel._vst_signature = signature
 
     # Scene fade
     fade = QDoubleSpinBox()

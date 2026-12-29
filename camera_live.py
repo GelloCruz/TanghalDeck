@@ -253,6 +253,8 @@ class Channel:
         self._lp_high = None
         self._gate_gain = 1.0
         self._comp_gain = 1.0
+        self.vst_chain = None
+        self._vst_lock = threading.RLock()
         self.thread = None
         self._stop_event = threading.Event()
         self.reconnect_attempts = 0
@@ -265,6 +267,16 @@ class Channel:
 
     heard_at = None             # when the device last delivered sound
     feeds = ()                  # (input number, channel): one capture shared by one strip per input
+
+    def set_vst_chain(self, chain):
+        """Swap effect chains only between capture blocks; safely retire the old chain."""
+        from vst_host import replace_channel_vst_chain
+        replace_channel_vst_chain(self, chain)
+
+    def close_vst(self):
+        if getattr(self, "_vst_lock", None) is not None:
+            self.set_vst_chain(None)
+            self._vst_signature = None
 
     def take(self, numpy, data):
         self.heard_at = time.monotonic()
@@ -320,6 +332,12 @@ class Channel:
                 data = numpy.repeat(data[:, [0 if left > right else 1]], 2, axis=1)
         if self.rig and len(data):
             data = self.rig.process(numpy, data)
+        if len(data):
+            # Serialize with chain replacement so a host is never closed while in use.
+            with self._vst_lock:
+                chain = self.vst_chain
+                if chain is not None:
+                    data = chain.process(data)
         data = self.apply_amp(numpy, data) * self.gain
         # Constant-power style balance control; zero is bit-for-bit neutral.
         pan = max(-1.0, min(1.0, float(self.pan)))
@@ -813,6 +831,7 @@ class Mixer:
             channel = self.channels.pop(key, None)
         if channel:
             channel.close()
+            channel.close_vst()
         return channel
 
     def run(self):

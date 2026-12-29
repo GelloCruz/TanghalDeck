@@ -5,6 +5,7 @@ from string import Template
 from pathlib import Path
 import asio_capture
 import universal_audio
+import vst_host
 import audio_bus_engine
 import audio_outputs
 import camera_bridge
@@ -1151,6 +1152,7 @@ class Studio(Window):
                     old = LoudChannel(name, kind == "spk", self.errors)
                     if previous:                    # keep Guitar FX and reverb send on from the first block
                         old.rig, old.send = previous.rig, getattr(previous, "send", 0.0)
+                        vst_host.transfer_channel_vst_chain(previous, old)
                     self.mixer.set_channel(kind, old)
                 for attr, value in self.audio_processing_settings.get(kind, {}).items():
                     if hasattr(old, attr):
@@ -3081,6 +3083,7 @@ class Studio(Window):
                     setattr(replacement, attr, getattr(old, attr, getattr(replacement, attr)))
                 replacement.pick = old.pick
                 replacement.rig, replacement.send = old.rig, getattr(old, "send", 0.0)
+                vst_host.transfer_channel_vst_chain(old, replacement)
                 self.mixer.set_channel(key, replacement)
                 item["channel"] = replacement
 
@@ -3225,6 +3228,7 @@ class Studio(Window):
             self.mixer.phones.alive = False
         for _key, channel in self.mixer.channel_snapshot():
             channel.close()
+            channel.close_vst()
         for source in self.split_sources.values():
             source.close()
         super().closeEvent(e)

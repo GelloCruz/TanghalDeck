@@ -234,6 +234,34 @@ class VSTChain:
         return None
 
 
+def scan_vst3_plugins(extra_paths=()):
+    """List VST3 plugins in the standard Windows folders and any user folders."""
+    home = Path.home()
+    roots = [
+        Path(os.environ.get("CommonProgramFiles", "C:/Program Files/Common Files")) / "VST3",
+        Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))) / "Programs" / "Common" / "VST3",
+        home / "Documents" / "VST3",
+    ]
+    roots.extend(Path(p).expanduser() for p in (extra_paths or ()) if str(p).strip())
+    found, seen = [], set()
+    for root in roots:
+        try:
+            if not root.exists():
+                continue
+            candidates = [root] if root.suffix.lower() == ".vst3" else list(root.rglob("*.vst3"))
+            for path in candidates:
+                # a bundle holds an inner .vst3 binary; list only the bundle
+                if any(parent.suffix.lower() == ".vst3" for parent in path.parents):
+                    continue
+                resolved = str(path.resolve())
+                if resolved.casefold() not in seen:
+                    seen.add(resolved.casefold())
+                    found.append({"name": path.stem, "path": resolved})
+        except OSError:
+            continue
+    return sorted(found, key=lambda item: item["name"].casefold())
+
+
 def create_chain(entries, sample_rate=48000):
     """Prefer native VST3 hosting when built; otherwise retain existing behavior."""
     entries = [dict(item) for item in (entries or ()) if isinstance(item, dict) and item.get("path")]
