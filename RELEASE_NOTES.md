@@ -1,3 +1,21 @@
+# 1.1.37
+
+### Dedicated Workspaces
+- Added dedicated workspaces for the Lyrics Library, Bible Library, PowerPoint management and Media Library.
+- Added centralized background and animation customization.
+- Added slide preview and editing tools.
+
+### HULMA AI Creative Studio
+- Added a dedicated creative studio bringing together the AI Assistant, video generation and image generation.
+- Added storyboard creation and scriptwriting tools.
+- Added audio tools, timeline and production workspace, and creative asset management.
+
+### System & Device Center
+- Added a dedicated area for display configuration and audio device management.
+- Added VST3 plugin and MIDI device management.
+- Added remote access controls and performance monitoring.
+- Centralized application settings, updates and diagnostics.
+
 # 1.1.36
 
 ### Fixes

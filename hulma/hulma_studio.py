@@ -32,10 +32,20 @@ def grid():
     return w
 
 
+def _media_key(path):
+    """Canonical, case-insensitive identity for a local media file on Windows."""
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.fspath(path))))
+
+
 def tile(ed, media, picture):
-    """Add one file to the footage grid, once."""
-    if any(ed.library.item(i).media["path"] == media["path"] for i in range(ed.library.count())):
-        return
+    """Add one source file to the footage grid, even if its path spelling differs."""
+    source = media.get("source") or media["path"]
+    key = _media_key(source)
+    for i in range(ed.library.count()):
+        existing = ed.library.item(i).media
+        existing_source = existing.get("source") or existing["path"]
+        if _media_key(existing_source) == key:
+            return
     item = QListWidgetItem(thumb(picture), media["name"])
     item.media = media; item.setToolTip(media["name"]); item.setData(Qt.UserRole, ed.library.count())
     ed.library.addItem(item)
@@ -315,6 +325,142 @@ LOOKS["Overlays"] += tuple((n, band("#" + c, float(t), float(h))) for n, c, t, h
     "Orange Lower Third:ea580c:.76:.12;Pink Lower Third:db2777:.76:.12;Slate Caption Bar:1e293b:.82:.11;"
     "Gold Top Banner:a16207:0:.11;Blue Middle Band:1e40af:.42:.16;Soft Black Footer:111111:.86:.14"))
 
+# 50 more elements, with new shapes: 25 backdrops and 25 overlays
+def waves(top, bottom, color):
+    def draw(p, W, H, r):
+        fade(p, W, H, top, bottom)
+        c = QColor(color); c.setAlpha(70); p.setPen(Qt.NoPen); p.setBrush(c)
+        for n in range(4):
+            y = H * (.55 + n * .11)
+            points = [QPointF(W * i / 60, y + math.sin(i / 60 * math.tau * 2 + n * 1.7) * H * .045) for i in range(61)]
+            p.drawPolygon(QPolygonF(points + [QPointF(W, H), QPointF(0, H)]))
+    return draw
+
+
+def hills(top, bottom, far, near, sun):
+    def draw(p, W, H, r):
+        fade(p, W, H, top, bottom); glow(p, W * .5, H * .55, H * .35, sun)
+        p.setPen(Qt.NoPen)
+        for color, base, high, turns in ((far, .68, .1, 1.5), (near, .82, .07, 2.5)):
+            p.setBrush(QColor(color))
+            points = [QPointF(W * i / 60, H * (base + math.sin(i / 60 * math.pi * turns * 2 + turns) * high)) for i in range(61)]
+            p.drawPolygon(QPolygonF(points + [QPointF(W, H), QPointF(0, H)]))
+    return draw
+
+
+def curtain(dark, light):
+    def draw(p, W, H, r):
+        fold = W / 14
+        for i in range(14):
+            g = QLinearGradient(i * fold, 0, (i + 1) * fold, 0)
+            g.setColorAt(0, QColor(dark)); g.setColorAt(.5, QColor(light)); g.setColorAt(1, QColor(dark))
+            p.fillRect(QRectF(i * fold, 0, fold + 1, H), g)
+    return draw
+
+
+def skyline(top, bottom, block, window):
+    def draw(p, W, H, r):
+        fade(p, W, H, top, bottom)
+        x = 0.0
+        while x < W:
+            wide, high = W * (.05 + r.random() * .06), H * (.18 + r.random() * .3)
+            p.fillRect(QRectF(x, H - high, wide, high), QColor(block))
+            for col in range(int(wide / (H * .035))):
+                for row in range(int(high / (H * .05))):
+                    if r.random() < .35:
+                        p.fillRect(QRectF(x + H * .012 + col * H * .035, H - high + H * .018 + row * H * .05,
+                                          H * .012, H * .018), QColor(window))
+            x += wide + 4
+    return draw
+
+
+def bunting(colors, low=.06):
+    """Banderitas across the top."""
+    def draw(p, W, H, r):
+        for i in range(18):
+            x = W * i / 18
+            y = H * (low + math.sin((i + .5) / 18 * math.pi) * .05)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(colors[i % len(colors)]))
+            p.drawPolygon(QPolygonF([QPointF(x, y), QPointF(x + W / 18, y), QPointF(x + W / 36, y + H * .09)]))
+    return draw
+
+
+def string_lights(colors):
+    def draw(p, W, H, r):
+        for i in range(22):
+            x = W * (i + .5) / 22
+            y = H * (.05 + abs(math.sin(i / 22 * math.pi * 4)) * .05)
+            color = colors[i % len(colors)]
+            glow(p, x, y, H * .045, color, 150); dot(p, x, y, H * .012, color)
+    return draw
+
+
+def beams(color):
+    def draw(p, W, H, r):
+        c = QColor(color); c.setAlpha(55); p.setPen(Qt.NoPen); p.setBrush(c)
+        for start, end in ((.05, .28), (.3, .42), (.7, .58), (.95, .72)):
+            p.drawPolygon(QPolygonF([QPointF(W * start, 0), QPointF(W * end - W * .09, H), QPointF(W * end + W * .09, H)]))
+    return draw
+
+
+def sides(dark, light, wide=.12):
+    """Stage curtains on the left and right."""
+    def draw(p, W, H, r):
+        fold = W * wide / 4
+        for left in (0, W * (1 - wide)):
+            for i in range(4):
+                x = left + i * fold
+                g = QLinearGradient(x, 0, x + fold, 0)
+                g.setColorAt(0, QColor(dark)); g.setColorAt(.5, QColor(light)); g.setColorAt(1, QColor(dark))
+                p.fillRect(QRectF(x, 0, fold + 1, H), g)
+    return draw
+
+
+def brackets(color, width=.012, size=.14):
+    def draw(p, W, H, r):
+        m, n = H * .05, H * size
+        p.setPen(QPen(QColor(color), H * width, Qt.SolidLine, Qt.SquareCap))
+        for x, dx in ((m, 1), (W - m, -1)):
+            for y, dy in ((m, 1), (H - m, -1)):
+                p.drawLine(QPointF(x, y), QPointF(x + n * dx, y)); p.drawLine(QPointF(x, y), QPointF(x, y + n * dy))
+    return draw
+
+
+LOOKS["Backdrops"] += tuple((n, waves("#" + a, "#" + b, "#" + c)) for n, a, b, c in _named(
+    "Calm Waves:bfe9ff:2b6cb0:ffffff;Sunset Waves:ffb88c:8e3a7d:ffe2c4;Night Waves:0b1026:1c2a5e:5b7cfa;"
+    "Mint Waves:e9fff4:4fbf9f:ffffff;Wine Waves:5a1230:1c0410:ff7a9c"))
+LOOKS["Backdrops"] += tuple((n, hills("#" + a, "#" + b, "#" + c, "#" + d, "#" + e)) for n, a, b, c, d, e in _named(
+    "Morning Hills:aee1ff:fff1c9:6bab7a:2f6b45:fff3b0;Dusk Hills:3b2a63:ff9a76:5a3565:2a1738:ffd27a;"
+    "Moon Hills:050a1f:1b2a55:152347:080f24:dfe9ff;Desert Dunes:ffd9a0:ff9e5e:d9773d:a9501f:fff0c2;"
+    "Snow Hills:9fc6e8:eef7ff:dceaf6:ffffff:ffffff"))
+LOOKS["Backdrops"] += tuple((n, curtain("#" + a, "#" + b)) for n, a, b in _named(
+    "Red Curtain:4a0508:b3141c;Blue Curtain:06123a:1d4ed8;Green Curtain:042414:15803d;"
+    "Purple Curtain:1c0838:7c3aed;Gold Curtain:5a3d06:e0b65c;Black Curtain:050505:2e2e2e;White Curtain:d5d5d5:ffffff"))
+LOOKS["Backdrops"] += tuple((n, skyline("#" + a, "#" + b, "#" + c, "#" + d)) for n, a, b, c, d in _named(
+    "Night City:070b24:2a2560:0b0d1c:ffd27a;Sunset City:ff9a5a:6b2a6e:1d1030:ffe3a3;Blue City:0b2a4a:2f7fb8:081a2e:bfe9ff;"
+    "Pink City:2b0a2f:e0568f:170519:ffd1e8;Green City:02130c:146c4a:04180f:b7ff9a;Grey City:6b7280:d1d5db:1f2937:fff1c9;"
+    "Neon City:05010f:3a0ca3:0a0618:22e0ff;Dawn City:2b3a67:ffc6a8:1a1f38:fff7d6"))
+LOOKS["Overlays"] += tuple((n, bunting(["#" + c for c in cs.split(",")], float(low))) for n, cs, low in _named(
+    "Fiesta Banderitas:e11d48,ffca3a,1982c4,8ac926:.04;Pasko Banderitas:b91c1c,15803d,f7f4ec:.04;"
+    "Gold Banderitas:e0b65c,fff0bd:.04;Pastel Banderitas:ffc3e1,b8d8ff,d4fc79,ffe9a8:.04;Flag Banderitas:1d4ed8,d7263d,ffd166,ffffff:.04"))
+LOOKS["Overlays"] += tuple((n, string_lights(["#" + c for c in cs.split(",")])) for n, cs in _named(
+    "Warm String Lights:ffd27a;Color String Lights:ff595e,ffca3a,8ac926,4ea8ff;Cool String Lights:bfe9ff,ffffff;"
+    "Pink String Lights:ff7ab8,ffc2dd;Parol String Lights:ff4d4d,3ddc84,ffd166"))
+LOOKS["Overlays"] += tuple((n, beams("#" + c)) for n, c in _named(
+    "White Beams:ffffff;Gold Beams:ffd76a;Blue Beams:4ea8ff;Magenta Beams:ff4fd8;Green Beams:4dff9a"))
+LOOKS["Overlays"] += tuple((n, sides("#" + a, "#" + b)) for n, a, b in _named(
+    "Red Side Curtains:4a0508:b3141c;Blue Side Curtains:06123a:1d4ed8;Gold Side Curtains:5a3d06:e0b65c;"
+    "Purple Side Curtains:1c0838:7c3aed;Black Side Curtains:000000:262626"))
+LOOKS["Overlays"] += tuple((n, brackets("#" + c, float(w), float(s))) for n, c, w, s in _named(
+    "White Brackets:ffffff:.008:.14;Gold Brackets:e0b65c:.012:.16;Camera Brackets:ffffff:.005:.09;"
+    "Red Brackets:e11d48:.012:.14;Cyan Brackets:22d3ee:.01:.2"))
+
+# 4 more, to make 100 backdrops and 100 overlays
+LOOKS["Backdrops"] += (("Ocean Dawn", waves("#ffe3c2", "#3b82b8", "#ffffff")),
+                       ("Forest Hills", hills("#cdeccb", "#f6ffe8", "#3f7d4a", "#1f4d2b", "#fff8c4")))
+LOOKS["Overlays"] += (("Violet Banderitas", bunting(["#7c3aed", "#c4b5fd", "#ffd166"], .04)),
+                      ("White String Lights", string_lights(["#ffffff"])))
+
 def art(draw, W, H):
     image = QImage(W, H, QImage.Format_ARGB32); image.fill(Qt.transparent)
     p = QPainter(image); p.setRenderHint(QPainter.Antialiasing)
@@ -334,7 +480,11 @@ class Studio(QObject):
         ed.library.setUniformItemSizes(True); ed.library.setTextElideMode(Qt.ElideMiddle); ed.library.setWordWrap(False)
         ed.library.setDragEnabled(True); ed.library.setDragDropMode(QAbstractItemView.DragOnly)
         tabs.addTab(ed.library, "Media")
-        self.lists = [ed.library]
+        # The footage/media list is handled by hulma_dragdrop.DragDrop, which
+        # owns its placement rules (video row, overlay lanes, audio and auto-scroll).
+        # Do not register it here as well: two event filters were both processing
+        # the same Qt Drop event and inserting the same media twice.
+        self.lists = []
         under = art(dusk, 232, 132)
         for title, looks in LOOKS.items():
             w = grid(); tabs.addTab(w, title); self.lists.append(w)

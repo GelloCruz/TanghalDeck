@@ -1,4 +1,4 @@
-"""Run before a release:  python test_hulma.py
+"""Run before a release:  python tests/smoke_hulma.py
 
 Opens Hulma without showing it, edits a generated video, adds music, exports,
 and saves and reopens the project. Your own settings and autosave are not touched.
@@ -9,13 +9,14 @@ import tempfile
 import time
 import traceback
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="hulma-test-")
 os.environ["APPDATA"] = TMP                          # the autosave goes here
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":                                  # offscreen Qt has no fonts of its own
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 sys.path[:0] = [os.path.join(ROOT, "hulma"), ROOT]
+import _paths  # noqa: E402,F401
 
 errors = []
 
@@ -86,6 +87,39 @@ def main():
     engine.export(ed.clips, out, False, TMP, lambda *_: None, sounds=ed.sounds, height=360)
     assert os.path.getsize(out) > 1000, "the export is empty"
     step("export")
+
+    # a talking video has hundreds of caption layers: they must share render passes, not take one each
+    import hulma_templates
+    words = [dict(text=f"salita{i}", start=i * .05, dur=.05) for i in range(200)]
+    info = dict(hook_top="Unang linya", hook_bottom="pangalawa", cta_top="Follow", cta_bottom="for more", badges=[])
+    hulma_templates.build(ed, words, info, "Viral Talk")
+    passes = []
+    began = time.time()
+    engine.export(ed.clips, out, True, TMP, hulma_editor.text_picture, layers=ed.layers, height=360,
+                  progress=lambda done, total: passes.append(total), peek=os.path.join(TMP, "peek.jpg"))
+    assert passes[-1] // 1000 < 20 and time.time() - began < 180, "caption layers are not being batched"
+    assert os.path.getsize(os.path.join(TMP, "peek.jpg")) > 500, "no export preview picture"
+    for name in hulma_templates.TEMPLATES:
+        assert hulma_templates.switch(ed, name), name
+        assert len(hulma_templates.words_of(ed)) == len(words), f"{name} lost words"
+    step("templates and many-layer export")
+
+    # snap to export: a short bright click counts, a long tone does not
+    import numpy as np, hulma_snap, hulma_copystyle
+    noise = np.random.default_rng(1).standard_normal
+    room = (noise(32000) * .003).astype(np.float32)
+    click = (np.diff(noise(641)) * np.exp(-np.arange(640) / 80)).astype(np.float32)
+    room[16000:16640] += click / np.abs(click).max() * .6
+    tone = np.r_[np.zeros(16000), .6 * np.sin(np.arange(16000) * 1.2)].astype(np.float32)
+    assert hulma_snap.Detector().feed(room) and not hulma_snap.Detector().feed(tone), "snap detector"
+    step("snap detector")
+
+    # copying a style from a video file, and using it
+    style = hulma_copystyle.analyze(video)
+    hulma_templates.extras.SAVE = hulma_templates.extras.Path(TMP) / "autosave.json"
+    name = hulma_templates.keep_copied(style)
+    assert hulma_templates.switch(ed, name), "the copied style could not be applied"
+    step("copy a video's style")
 
     text, count = hulma_project.data(ed), len(ed.clips)
     assert hulma_project.load(ed, text) == 0 and len(ed.clips) == count, "the project did not reopen"

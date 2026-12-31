@@ -1,4 +1,5 @@
 """Focused tests for the VST3 chain adapter; no real plugin is required."""
+import _paths  # noqa: F401
 import sys
 import threading
 import types

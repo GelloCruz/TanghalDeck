@@ -13,7 +13,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DIST_ROOT = ROOT / "dist"
 APP_DIST = DIST_ROOT / "DisplayControl"
 PORTABLE_ZIP = ROOT / "TanghalDeck_Portable.zip"
@@ -24,6 +24,7 @@ COLLECT_ALL = (
     "cyndilib",
     "imageio_ffmpeg",
     "faster_whisper",
+    "yt_dlp",
     "rembg",
     "onnxruntime",
     "soundcard",
@@ -36,6 +37,7 @@ HIDDEN_IMPORTS = (
     "vst_host", "vst_controls", "native_vst3_bridge",
     "universal_audio", "audio_bus_engine",
     "audio_routing", "audio_outputs", "feedback",
+    "system_center",
     "pythoncom",
     "pywintypes",
     "hulma_ai_vision",
@@ -45,6 +47,12 @@ HIDDEN_IMPORTS = (
     "hulma_music",
     "hulma_music_panel",
     "hulma_crew",
+    "hulma_templates",
+    "hulma_copystyle",
+    "hulma_snap",
+    "hulma_aisetup",
+    "hulma_globe",
+    "hulma_3d",
     "hulma_autocaption",
     "hulma_script",
     "hulma_tidy",
@@ -92,7 +100,7 @@ def stage_native_host() -> None:
 
 def run_pyinstaller() -> None:
     require_file(ROOT / "display_control.py")
-    require_file(ROOT / "icon.ico")
+    require_file(ROOT / "assets" / "icon.ico")
 
     command = [
         sys.executable,
@@ -105,13 +113,15 @@ def run_pyinstaller() -> None:
         "--name",
         "DisplayControl",
         "--icon",
-        "icon.ico",
+        "assets/icon.ico",
     ]
     for package in COLLECT_ALL:
         command.extend(("--collect-all", package))
     for module in HIDDEN_IMPORTS:
         command.extend(("--hidden-import", module))
     command.extend(("--collect-submodules", "win32com"))
+    for folder in ("core", "ui", "present", "video", "audio", "remote"):
+        command.extend(("--paths", f"TanghalDeck/{folder}"))
     command.extend(("--paths", "hulma", "display_control.py"))
 
     print("[1/3] Building DisplayControl with the shared PyInstaller configuration...", flush=True)
@@ -120,10 +130,12 @@ def run_pyinstaller() -> None:
 
 def stage_resources() -> None:
     print("[2/3] Staging application resources...", flush=True)
-    for filename in ("README.md", "RELEASE_NOTES.md", "icon.ico"):
+    for filename in ("README.md", "RELEASE_NOTES.md"):
         source = ROOT / filename
         require_file(source)
         shutil.copy2(source, APP_DIST / filename)
+
+    shutil.copytree(ROOT / "assets", APP_DIST / "assets", dirs_exist_ok=True)
 
     optional_sound = ROOT / "undertaker_entrance.mp3"
     if optional_sound.is_file():
@@ -160,7 +172,7 @@ def main() -> int:
 
     try:
         print("Testing Hulma before building...", flush=True)
-        subprocess.run([sys.executable, str(ROOT / "test_hulma.py")], cwd=ROOT, check=True)
+        subprocess.run([sys.executable, str(ROOT / "tests" / "smoke_hulma.py")], cwd=ROOT, check=True)
         if (ROOT / "build").exists():
             shutil.rmtree(ROOT / "build")
         if DIST_ROOT.exists():

@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import os, subprocess, sys
 from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

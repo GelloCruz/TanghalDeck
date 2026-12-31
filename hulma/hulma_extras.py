@@ -374,7 +374,7 @@ class Layers(QObject):
                 stop.post(self.stepped.emit, n * 100 // len(jobs))
                 heard = hulma_hear.words(path, a, b, self.ed.tmp)
                 found += [(at + s / speed, max(.3, e - s) / speed, text)        # timed word by word
-                          for s, e, text in hulma_smart.units(heard, most=4)]
+                          for s, e, text in hulma_smart.units(heard, most=getattr(self.ed, "caption_words", 4))]
             stop.post(self.captioned.emit, found, "")
         except Exception as error:
             stop.post(self.captioned.emit, [], str(error))

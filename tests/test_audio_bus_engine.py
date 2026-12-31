@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import numpy as np
 import pytest
 from audio_bus_engine import (AudioBusEngine, EngineConfig, StripState,

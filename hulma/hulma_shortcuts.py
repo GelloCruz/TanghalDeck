@@ -36,9 +36,9 @@ def find_file(name, kinds):
     return max(hits, key=os.path.getmtime) if hits else None
 
 
-HELP = ("Puwede mong sabihin: trim / split / delete / duplicate; filter, brightness, zoom, rotate, crop; captions, title, "
-        "sticker, music, sound effect, transition, fade; play, pause, next clip, pumunta sa 0:10; export, save; "
-        "o ang mismong pangalan ng kahit anong button.")
+HELP = ("You can say: trim / split / delete / duplicate; filter, brightness, zoom, rotate, crop; captions, title, "
+        "sticker, music, sound effect, transition, fade; play, pause, next clip, go to 0:10; export, save; "
+        "or the name of any button, tab or card.")
 UNIT = r"(\d+(?:\.\d+)?) ?(?:s|sec|secs|seconds?|segundo)"
 SIDES = {"kaliwa": "cl", "left": "cl", "kanan": "cr", "right": "cr", "taas": "ct", "top": "ct", "baba": "cb", "bottom": "cb"}
 
@@ -124,33 +124,33 @@ def read(ed, text):
 def button(ed, step):
     b = getattr(ed, step["name"], None)
     if b is None:
-        raise ValueError("hindi pa handa ang button na iyon")
+        raise ValueError("that button isn't ready yet")
     if not b.isEnabled():
-        raise ValueError(f"naka-disable ngayon ang “{b.text()}”")
+        raise ValueError(f"this is disabled right now: “{b.text()}”")
     label = b.text().split("  ", 1)[-1]
     b.click()
-    return f"pinindot ang “{label}”"
+    return f"opened “{label}”"
 
 
 def cut_transition(ed, step):
     import hulma_commands as commands
     if len(ed.clips) < 2:
-        raise ValueError("kailangan ng 2 clip o higit pa para sa transition. Puwede mong sabihin ang “lagyan ng fade”")
+        raise ValueError("a transition needs 2 or more clips. You can say “add a fade”")
     clip = step.get("clip")
     if clip == "selected":
         clip = ed.current + 1
     n = int(clip)
     if not 1 <= n <= len(ed.clips):
-        raise ValueError(f"walang clip {n}; {len(ed.clips)} lang ang clip")
+        raise ValueError(f"there is no clip {n}; {len(ed.clips)} clip(s)")
     index = max(1, n - 1)                                     # clip 1: the cut right after it
     code = next((c for name, c in commands.TRANSITIONS.items()
                  if str(step.get("name")).lower() in (name.lower(), c)), None)
     if code is None:
-        raise ValueError(f"walang transition na “{step.get('name')}”")
+        raise ValueError(f"there is no transition “{step.get('name')}”")
     ed.remember()
     ed.clips[index]["trans"], ed.clips[index]["tdur"] = code, .45
     commands.redraw(ed)
-    return f"{step['name']} transition sa pagitan ng clip {index} at {index + 1}"
+    return f"{step['name']} transition between clip {index} at {index + 1}"
 
 
 def lut(ed, step):
@@ -160,18 +160,18 @@ def lut(ed, step):
     name = str(step.get("name") or "")
     path = find_file(name, (".cube",))
     if not path:
-        raise ValueError(f"hindi ko makita ang LUT na “{name}” sa Downloads, Desktop o Documents. Ibigay ang buong path")
+        raise ValueError(f"I can't find the LUT “{name}” in Downloads, Desktop or Documents. Give the full path")
     hulma_style.read_cube(path)                               # says so when the file is not a 3D LUT
     found = [i for i in commands.items(ed, step.get("target"), True) if target.supports(i, "bright")]
     if not found:
-        raise ValueError("pumili ng video o picture")
+        raise ValueError("select a video or picture")
     kept = hulma_style.effects.new_file(".cube")
     shutil.copyfile(path, kept)
     ed.remember()
     for item in found:
         item["lut"] = kept
     commands.redraw(ed)
-    return f"LUT na {os.path.basename(path)} sa {commands.described(ed, found)}"
+    return f"added LUT {os.path.basename(path)} to {commands.described(ed, found)}"
 
 
 def help_(ed, step):
@@ -187,7 +187,7 @@ def playback(ed, step):
 def step_clip(ed, step):
     n = ed.current + step["by"]
     if not 0 <= n < len(ed.clips):
-        raise ValueError("wala nang clip sa direksyong iyon")
+        raise ValueError("there is no clip in that direction")
     ed.focus = None
     ed.select(n)
     return f"clip {n + 1}"
@@ -195,12 +195,12 @@ def step_clip(ed, step):
 
 def seek(ed, step):
     ed.go(float(step["at"]))
-    return f"lumipat sa {step['at']:g}s"
+    return f"moved to {step['at']:g}s"
 
 
 def rename(ed, step):
     ed.name_box.setText(step["name"])
-    return f"pangalan ng project: {step['name']}"
+    return f"project name: {step['name']}"
 
 
 ACTIONS = {"help": help_, "playback": playback, "step_clip": step_clip, "seek": seek, "rename": rename, "button": button, "cut_transition": cut_transition, "lut": lut}

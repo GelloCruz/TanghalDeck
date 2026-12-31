@@ -1,4 +1,5 @@
 """Guards the VST3 wiring: scanner, capture path and the mixer's VST button."""
+import _paths  # noqa: F401
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,7 +45,7 @@ class VSTWiringTests(unittest.TestCase):
         self.assertIsNone(wet.vst_chain)
 
     def test_mixer_keeps_vst_button_and_attach(self):
-        source = (ROOT / "mixer_view.py").read_text(encoding="utf-8")
+        source = (ROOT / "TanghalDeck/audio/mixer_view.py").read_text(encoding="utf-8")
         for needed in ('QPushButton("VST")', "vst_host.create_chain", "channel.set_vst_chain"):
             self.assertIn(needed, source)
 

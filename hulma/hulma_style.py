@@ -20,6 +20,19 @@ _TINTS = (("neutral", .004), ("amber", .085), ("rose", .048), ("honey", .115), (
           ("azure", -.048), ("cobalt", -.085), ("arctic", -.12), ("cream", .022), ("slate", -.024))
 LOOKS.update({f"{m} {t}": (b, c, s, w) for m, b, c, s in _MOODS for t, w in _TINTS})
 
+# 50 more: five new moods in the same ten tints
+LOOKS.update({f"{m} {t}": (b, c, s, w) for m, b, c, s in (
+    ("Dreamy", .09, .86, 1.08), ("Moody", -.09, 1.2, .72), ("Crisp", .02, 1.3, 1.05),
+    ("Faded", .08, .78, .62), ("Rich", -.02, 1.12, 1.4)) for t, w in _TINTS})
+
+# 86 more: eight moods in the ten tints, and six single looks
+LOOKS.update({f"{m} {t}": (b, c, s, w) for m, b, c, s in (
+    ("Airy light", .12, .9, .95), ("Deep", -.11, 1.26, 1.05), ("Pop", .03, 1.18, 1.55), ("Muted", .01, .94, .55),
+    ("Glow", .09, 1.02, 1.2), ("Cinema", -.04, 1.2, .85), ("Retro", .05, .86, .72), ("Mono", 0, 1.15, .1))
+    for t, w in _TINTS})
+LOOKS.update({"Fiesta colors": (.03, 1.14, 1.7, .03), "Rainy day": (-.05, .9, .7, -.07), "Beach day": (.08, 1.06, 1.3, .05),
+              "Old church": (-.03, 1.08, .8, .09), "Stage blue": (-.06, 1.22, 1.15, -.13), "Warm skin": (.04, 1.02, 1.06, .055)})
+
 TEXTS = {  # font, colour, outline, background, animation, scale, y
     "Malaking title": ("Impact", "#ffffff", "#000000", "", "fade", 1.8, -420),
     "Lower third": ("Arial", "#ffffff", "", "#1b1917", "right", .9, -20),

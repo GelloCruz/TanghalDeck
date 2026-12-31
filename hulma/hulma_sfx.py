@@ -139,6 +139,26 @@ _family("Ambience", "Stream;Steam;Traffic hum;Storm;Static", lambda v: shaped(*v
         ((5, 2, 6, .3), (3, 1, .2, .3), (6, 150, .3, .4), (6, 50, .5, .9), (3, 1, 9, .2)))
 
 
+# 22 more
+def wobble(freq, depth, speed, seconds, decay=2):
+    t = span(seconds)
+    return np.sin(2 * np.pi * freq * t + depth * np.sin(2 * np.pi * speed * t)) * np.exp(-decay * t)
+
+
+_family("More transitions", "Snap swish;Slow air;Paper swipe;Thunder sweep;Cinema swell",
+        lambda v: whoosh(*v), ((.12, 2), (2.2, 20), (.25, 1), (2.0, 200), (2.8, 35)))
+_family("More hits", "Sub drop;Wood knock;Metal hit;Big gong;Rim tap",
+        lambda v: hit(*v), ((35, 2.2, 2), (220, .12, 40, .3), (420, .6, 7, .9), (110, 3, 1.2, .15), (600, .08, 60, .5)))
+_family("Cartoon", "Spring;Silly siren;Dizzy", lambda v: wobble(*v),
+        ((250, 20, 9, .9, 4), (700, 90, 2, 2, .4), (500, 40, 3, 1.8, 1)))
+_family("Phone & apps", "Message in;Ringtone;Error buzz;Upload done", lambda v: notes(*v),
+        (((1047, 1568), .07), ((988, 784, 988, 784, 988, 784), .12), ((110, 104, 110), .09, "square", 9),
+         ((523, 784, 1047), .09)))
+_family("Stings", "Ta-da;Sad trombone;Suspense", lambda v: notes(*v),
+        (((523, 523, 784), .14, "square", 8), ((233, 220, 208, 196), .4, "square", 4),
+         ((147, 156, 147, 156, 147), .32, "sine", 3)))
+_family("More nature & places", "Waterfall;Crowd murmur", lambda v: shaped(*v), ((6, 4, 2, .1), (5, 25, 2.3, .6)))
+
 def make(name):
     """The WAV file for one effect."""
     path = os.path.join(FOLDER, f"{name}.wav")

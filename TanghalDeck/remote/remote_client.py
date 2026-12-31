@@ -9,6 +9,7 @@ import json
 import queue
 import threading
 import tkinter as tk
+import responsive
 from tkinter import messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
 
@@ -162,8 +163,8 @@ class RemoteWindow:
         self.client = None
         for child in self.top.winfo_children():
             child.destroy()
-        self.top.geometry("")
-        box = tk.Frame(self.top, bg=self.c["card"], padx=18, pady=16)
+        page = responsive.Page(self.app, self.top, self.c["card"])
+        box = tk.Frame(page, bg=self.c["card"], padx=18, pady=16)
         box.pack(fill="both", expand=True)
         self.label(box, "Connect to another PC", bold=True, size=13).pack(anchor="w")
         self.label(box, "On the other PC, click Remote access and turn it on. Use its address and your 6-digit PIN.",
@@ -190,6 +191,7 @@ class RemoteWindow:
         self.message.config(fg=self.c["bad"])
         self.message.pack(anchor="w", pady=(8, 0))
         self.address.focus_set()
+        page.fit()
 
     def connect(self):
         address, pin, saved = self.address.get().strip(), self.pin.get().strip(), self.saved()
@@ -368,14 +370,15 @@ class RemoteWindow:
         self.shown_songs, self.song, self.page, self.screen = [], None, 0, None
         self.data = {"songs": [], "folders": [], "live": {}}
 
-        head = tk.Frame(self.top, bg=c["bg"])
+        page = responsive.Page(self.app, self.top, c["bg"])
+        head = tk.Frame(page, bg=c["bg"])
         head.pack(fill="x", padx=12, pady=(10, 4))
         self.label(head, f"Controlling {self.client.host}", bold=True, size=13).pack(side="left")
         self.app.btn(head, "Sign out", self.sign_out, small=True).pack(side="right")
-        self.status = self.label(self.top, "Connected", muted=True, anchor="w", wraplength=860, justify="left")
+        self.status = self.label(page, "Connected", muted=True, anchor="w", wraplength=860, justify="left")
         self.status.pack(fill="x", padx=12)
 
-        body = tk.Frame(self.top, bg=c["bg"])
+        body = tk.Frame(page, bg=c["bg"])
         body.pack(fill="both", expand=True, padx=8, pady=8)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
@@ -440,7 +443,20 @@ class RemoteWindow:
         self.live_label.pack(fill="x")
         self.buttons(bottom, [("◀ Previous", lambda: self.step(-1)), ("Present song", self.present),
                               ("Next ▶", lambda: self.step(1))])
-        self.app.wheel_targets[str(self.top)] = lambda steps: self.songs.yview_scroll(steps, "units")
+        page.fallback = lambda steps: self.songs.yview_scroll(steps, "units")
+
+        def columns(width):                      # narrow window: lyrics go under the screens
+            narrow = width < 760
+            if narrow != getattr(body, "_narrow", False):
+                body._narrow = narrow
+                left.grid_configure(column=0, row=0, sticky="nsew" if narrow else "ns")
+                right.grid_configure(column=0 if narrow else 1, row=1 if narrow else 0, pady=8 if narrow else 0)
+                body.grid_columnconfigure(0, weight=1 if narrow else 0)
+                body.grid_columnconfigure(1, weight=0 if narrow else 1)
+                body.grid_rowconfigure(0, weight=0 if narrow else 1)
+                body.grid_rowconfigure(1, weight=1 if narrow else 0)
+        page.on_width = columns
+        self.top.minsize(440, 300)
 
     def accept(self, result):
         state, data = result

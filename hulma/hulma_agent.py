@@ -26,7 +26,11 @@ def parse(text):
     for part in re.split(r",|\btapos\b|\bthen\b|\band\b|\bat saka\b|\bsaka\b", text.lower()):
         seconds = re.search(r"(\d+)\s*(?:s\b|sec|segundo)", part)
         look = next((n for n in hulma_style.LOOKS if n.lower() in part), None)
-        if seconds:
+        template = next((n for n in ("viral talk", "kard pop", "neon gabi", "dyaryo", "sine", "malinis")
+                         if "template" in part and re.search(rf"\b{n}\b", part)), None)
+        if template:
+            steps.append({"do": "pro", "value": template.title()})
+        elif seconds:
             steps.append({"do": "highlights", "value": int(seconds.group(1))})
         elif look:
             steps.append({"do": "filter", "value": look})

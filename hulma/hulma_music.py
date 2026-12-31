@@ -21,7 +21,7 @@ MAJOR, MINOR = (0, 2, 4, 5, 7, 9, 11), (0, 2, 3, 5, 7, 8, 10)
 MOODS = {
     "Chill / Lo-fi": ((70, 86), MAJOR, ((1, 4, 2, 5), (3, 6, 2, 5), (4, 3, 2, 1)), "keys", "bell", "lofi", "hold", "slow", 1,
                       ("Kape sa Hapon", "Ulan sa Bintana", "Tahimik na Gabi", "Study Desk", "Late Jeepney")),
-    "Masaya / Vlog": ((104, 120), MAJOR, ((1, 5, 6, 4), (1, 4, 6, 5), (4, 1, 5, 6)), "pluck", "marimba", "pop", "strum", "beat", 2,
+    "Happy / Vlog": ((104, 120), MAJOR, ((1, 5, 6, 4), (1, 4, 6, 5), (4, 1, 5, 6)), "pluck", "marimba", "pop", "strum", "beat", 2,
                       ("Good Vibes", "Gala Day", "Barkada", "Sunny Street", "Tara Na")),
     "Upbeat Pop": ((116, 128), MAJOR, ((6, 4, 1, 5), (1, 5, 6, 4), (4, 5, 3, 6)), "keys", "lead", "four", "pulse", "eight", 2,
                    ("Sigla", "Bright Lights", "Jump In", "New Day", "Arangkada")),
@@ -57,7 +57,7 @@ MOODS.update({
 })
 
 for new, base, shift, names in (
-        ("Tropical", "Masaya / Vlog", -8, ("Island Breeze", "Mango Shake", "Beach Walk", "Palm Shade", "Sea Glass")),
+        ("Tropical", "Happy / Vlog", -8, ("Island Breeze", "Mango Shake", "Beach Walk", "Palm Shade", "Sea Glass")),
         ("Meditation", "Worship / Ambient", -12, ("Deep Breath", "Calm Lake", "Soft Cloud", "Inner Peace", "Still Night")),
         ("Trailer / Epic", "Cinematic", 24, ("The Summit", "Iron Gate", "Last Stand", "Skyfire", "Legacy")),
         ("Synthwave", "Party / EDM", -28, ("Night Drive", "Retro City", "Laser Road", "Chrome Sunset", "Arcade Love")),
@@ -67,7 +67,7 @@ for new, base, shift, names in (
 
 # which mood suits each edit style; anything else gets the vlog mood
 STYLE_MOOD = {
-    "cinematic": "Cinematic", "documentary": "Cinematic", "vlog": "Masaya / Vlog", "travel montage": "Masaya / Vlog",
+    "cinematic": "Cinematic", "documentary": "Cinematic", "vlog": "Happy / Vlog", "travel montage": "Happy / Vlog",
     "wedding": "Romantic / Wedding", "tutorial": "Corporate / Tutorial", "product ad": "Upbeat Pop",
     "tiktok / reels": "Upbeat Pop", "highlights": "Upbeat Pop", "gaming": "Gaming / 8-bit", "podcast": "Chill / Lo-fi",
     "talking head": "Chill / Lo-fi", "christmas party": "Pasko / Holiday", "worship": "Worship / Ambient",
@@ -75,7 +75,7 @@ STYLE_MOOD = {
 }
 
 
-MOOD_LABEL = {"Masaya / Vlog": "Happy / Vlog", "Pasko / Holiday": "Holiday"}
+MOOD_LABEL = {"Happy / Vlog": "Happy / Vlog", "Pasko / Holiday": "Holiday"}
 LABEL = dict(pair.split("=") for pair in (
     "Kape sa Hapon=Afternoon Coffee;Ulan sa Bintana=Rain on the Window;Tahimik na Gabi=Quiet Night;"
     "Barkada=Best Friends;Tara Na=Let's Go;Sigla=Energy;Arangkada=Full Speed;Bukang-Liwayway=Daybreak;"
@@ -94,7 +94,7 @@ def label(name):
 
 
 def mood_for(style):
-    return STYLE_MOOD.get(str(style or "").strip().lower(), "Masaya / Vlog")
+    return STYLE_MOOD.get(str(style or "").strip().lower(), "Happy / Vlog")
 
 
 def tracks(mood=None):

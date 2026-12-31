@@ -4,6 +4,7 @@ dist/
 installer_output/
 *.spec
 DisplayControl_Portable.zip
+TanghalDeck_Portable.zip
 __pycache__/
 *.pyc
 
@@ -55,3 +56,11 @@ cues.json
 deleted_songs.json
 mixer_scenes.json
 scenes.json
+
+# data when run from source
+data/
+
+# local Python environments and editor state
+.venv/
+venv/
+.vscode/

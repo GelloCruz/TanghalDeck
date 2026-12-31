@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 from pathlib import Path
 import ast
 

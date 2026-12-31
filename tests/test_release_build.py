@@ -1,10 +1,13 @@
 """Release builds must ship the native VST3 host where the app looks for it."""
+import _paths  # noqa: F401
+import sys
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import build_windows
 
 

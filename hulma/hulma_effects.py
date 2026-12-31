@@ -97,7 +97,7 @@ class Effects(QObject):
         if c and values:
             self.ed.remember(); c.update(values); self.ed.stage.refresh(); self.ed.timeline.update()
         elif c:
-            self.ed.log("Para sa main video (V1) lang ang function na ito.")
+            self.ed.log("This only works on the main video (V1).")
 
     def move_camera(self, steps):
         c = target.current(self.ed)
@@ -197,7 +197,7 @@ class Effects(QObject):
     def freeze_layer(self, l):
         ed, at = self.ed, self.ed.position() - l["start"]
         if l["kind"] != "video" or not 0 <= at <= l["dur"]:
-            return ed.log("Pumili ng video layer at ilagay ang playhead sa loob nito.")
+            return ed.log("Select a video layer and put the playhead inside it.")
         src, speed, png = l.get("src", 0.0), l.get("speed", 1.0), new_file(".png")
         engine.ffmpeg("-ss", f"{src + min(at, l['dur'] - .1) * speed:.3f}", "-i", l["path"], "-frames:v", "1", png)
         if not os.path.exists(png):
@@ -219,7 +219,7 @@ class Effects(QObject):
         ed, c = self.ed, target.current(self.ed)
         if target.is_layer(c):
             if c["kind"] != "video":
-                return ed.log("Video lang ang nare-reverse.")
+                return ed.log("Only video can be reversed.")
             self.ticket -= 1
             self.reversing[self.ticket] = c
             a = c.get("src", 0.0)
@@ -263,7 +263,7 @@ class Effects(QObject):
         if uid < 0:
             l = self.reversing.pop(uid, None)
             if error or not any(l is o for o in ed.layers):
-                return ed.log(error or "Wala na ang layer na nire-reverse.")
+                return ed.log(error or "The layer being reversed is gone.")
             ed.remember()
             l.update(path=media["path"], src=0.0)
             ed.extra.sync(); ed.stage.refresh()

@@ -1,4 +1,5 @@
 """Protocol-layout and input-validation tests; no Windows VST3 binary is required."""
+import _paths  # noqa: F401
 import unittest
 
 import native_vst3_bridge as bridge

@@ -6,6 +6,7 @@ display live from your main screen.
 
 Run it with start.bat, or:  python display_control.py
 """
+import _paths  # noqa: F401
 import copy
 import json
 import safe_store
@@ -37,7 +38,11 @@ import event_tools
 import dashboard_menu
 import live_theme
 import performance
+import responsive
 import gpu_lyrics
+import workspace
+import system_center
+import sidebar
 from collections import OrderedDict
 from pathlib import Path
 from tkinter import font as tkfont
@@ -112,17 +117,27 @@ THEMES.update({
                          "#525252", "#e5e5e5", "#333333"),
 })
 THEMES["dark"] = dict(THEMES["black"])   # Dark is the true dark: blacks and greys, no blue
-THEME_CHOICES = (("dark", "Dark"), ("light", "Light"))
+# Cinematic Studio is what "Dark" shows. ACCENT is a deeper blue than #168BDB so white button text stays readable.
+THEMES["dark"].update(BG="#090D16", CARD="#151D2B", PANEL="#151D2B", ROW="#202B3C", BTN="#202B3C",
+                      BTN_HOVER="#2B3A52", INPUT="#0D131F", BORDER="#2A374C", THUMB_LINE="#2B3A52",
+                      FG="#E8EDF5", MUTED="#A3AFC2", ACCENT="#1273B8", ACCENT_TXT="#DDAA36", ROW_CUR="#17395C")
+# "black" is the true dark: pure black and greys. "dark" keeps its old saved name and is shown as Default,
+# so nobody's look changes after an update.
+THEMES["black"].update(BG="#000000", PANEL="#0a0a0a", CARD="#0f0f0f", BTN="#1c1c1c", ROW="#1c1c1c",
+                       BTN_HOVER="#2e2e2e", THUMB_LINE="#2e2e2e", INPUT="#050505", BORDER="#262626",
+                       FG="#ededed", MUTED="#9e9e9e", ACCENT="#4d4d4d", ACCENT_TXT="#fafafa", ROW_CUR="#383838")
+ON_GREEN = "#22a55a"          # anything switched on, in the dark themes
+THEME_CHOICES = (("dark", "Default"), ("black", "Dark Mode"), ("light", "Light"))
 SCALE_CHOICES = ((90, "Small (90%)"), (100, "Normal (100%)"), (115, "Large (115%)"), (130, "Extra large (130%)"))
 DEFAULT_UI_FONT = "Segoe UI"
 DEFAULT_DIGITS_FONT = "Impact"
 
 
 def theme_name(saved):
-    """'light' or 'dark' for any saved setting, including themes that are no longer offered."""
+    """'light', 'black' or 'dark' for any saved setting, including themes that are no longer offered."""
     if saved == "system":
         return system_theme()
-    return "light" if saved == "light" else "dark"
+    return saved if saved in ("light", "black") else "dark"
 
 
 def set_theme(name):
@@ -169,7 +184,7 @@ def apply_appearance(root, settings):
     except Exception as e:
         print("Could not set text size:", e)
     style_widgets(root)
-    icon = APP_DIR / "icon.ico"
+    icon = APP_DIR / "assets" / "icon.ico"
     if icon.exists():
         try:
             root.iconbitmap(default=str(icon))
@@ -209,7 +224,8 @@ if getattr(sys, "frozen", False):  # keep user data writable and safe across app
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 else:
     APP_DIR = Path(__file__).resolve().parent
-    DATA_DIR = APP_DIR
+    _paths.migrate_data()
+    DATA_DIR = Path(_paths.DATA)
 
 # Local-only diagnostics: rotating logs and crash reports; no telemetry is uploaded.
 try:
@@ -262,6 +278,7 @@ DEFAULT_SETTINGS = {
     "layout": "classic",            # or "console"
     "ppt_remote_layout": "presenter",
     "timer_sound": True,
+    "sidebar_width": 0,        # 0 = fit the logo and name
     "timer_sound_file": "",
     "timer_volume": 80,
     "timer_style": TIMER_STYLES[0],
@@ -3340,9 +3357,71 @@ def wrap_label(label, margin=8):
     label.bind("<Configure>", lambda e: label.config(wraplength=max(80, e.width - margin)), add="+")
 
 
+def animate_splash(root, label):
+    """Play assets/splash.webp over the still picture. Frames advance once the main loop is running."""
+    try:
+        from PIL import Image, ImageTk
+        movie = Image.open(APP_DIR / "assets" / "splash.webp")
+
+        photo = ImageTk.PhotoImage(movie.convert("RGB"), master=root)    # reused for every frame
+        began = []
+
+        def step():
+            try:
+                if not label.winfo_exists():
+                    return movie.close()
+                if not began:
+                    began.append(time.perf_counter())
+                    label.image = photo
+                    label.configure(image=photo)
+                # the frame follows the clock, so a busy moment never slows the orbit down
+                spent = (time.perf_counter() - began[0]) * 30
+                movie.seek(int(spent) % movie.n_frames)
+                photo.paste(movie.convert("RGB"))
+                root.after(max(1, int((1 - spent % 1) * 1000 / 30)), step)
+            except Exception as e:
+                print("Splash animation stopped:", e)
+
+        root.after(1, step)
+    except Exception as e:
+        print("Could not animate the splash screen:", e)
+
+
+def show_splash(root, ms=4000):
+    """The official logo while the app opens; a click closes it. Never stops the app from starting."""
+    try:
+        picture = tk.PhotoImage(master=root, file=str(APP_DIR / "assets" / "splash.png"))
+        splash = tk.Toplevel(root)
+        splash.overrideredirect(True)
+        splash.attributes("-topmost", True)
+        w, h = picture.width(), picture.height()
+        splash.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 2}")
+        label = tk.Label(splash, image=picture, bd=0)
+        label.image = picture
+        label.pack()
+        label.bind("<Button-1>", lambda e: splash.destroy())
+        animate_splash(root, label)
+        def reveal(event):
+            if event.widget is splash:               # closed by the timer or by a click
+                root.attributes("-alpha", 1.0)
+                root.lift()
+                root.focus_force()
+
+        splash.bind("<Destroy>", reveal)
+        # the main window is built unseen (still zoomed and measured as usual) until the splash closes
+        root.attributes("-alpha", 0.0)
+        splash.update()
+        # counted from when the main loop starts, so loading time does not eat the animation
+        root.after(1, lambda: root.after(ms, lambda: splash.winfo_exists() and splash.destroy()))
+    except Exception as e:
+        root.attributes("-alpha", 1.0)               # never leave the app invisible
+        print("Could not show the splash screen:", e)
+
+
 class App:
     def __init__(self):
         self.root = tk.Tk()
+        show_splash(self.root)
         diagnostics.install_tk_exception_handler(self.root)
         self.root.title("Tanghal Deck")
         self.settings = Settings(SETTINGS_FILE)
@@ -3482,6 +3561,8 @@ class App:
     def on_wheel(self, e):
         try:
             target = self.wheel_targets.get(str(e.widget.winfo_toplevel()))
+            if self.sidebar.holds(e.widget):
+                target = self.sidebar.list.scroll
         except Exception:
             return
         if target:
@@ -3542,8 +3623,8 @@ class App:
 
         def draw(*_):
             on = bool(var.get())
-            green = on and BG == THEMES["black"]["BG"]     # True dark: green when on, like "Record while live"
-            color = "#22a55a" if green else ACCENT if on else BTN_HOVER
+            green = on and BG != THEMES["light"]["BG"]    # dark themes: green when on
+            color = ON_GREEN if green else ACCENT if on else BTN_HOVER
             c.delete("all")
             c.create_line(11, 11, 29, 11, width=18, capstyle="round", fill=color)
             x = 29 if on else 11
@@ -3597,68 +3678,116 @@ class App:
         dashboard_menu.install(self, sys.modules[__name__])     # packed first: stays at the top
         if not hasattr(self, "events"):
             self.events = event_tools.EventTools(self, DATA_DIR)
+        self.sidebar = sidebar.Sidebar(self, sys.modules[__name__])
+        self.sidebar.pack(side="left", fill="y")
         if self.console():
-            self.events.build_dock(r)               # operator console: cue list at the left
+            self.events.build_dock(r)               # operator console: cue list beside the sidebar
         self.page = ScrollFrame(r, on_width=self.on_page_width)
         self.page.pack(fill="both", expand=True)
         self.wheel_targets[str(r)] = self.page.scroll
+        r.bind("<Configure>", lambda e: e.widget is r and self.sidebar.fit(), add="+")
+        # Run the responsive check once after the first layout as well. The initial
+        # Configure event can occur before this binding exists, leaving the sidebar
+        # open on a window that already starts below the responsive breakpoint.
+        r.after_idle(self.sidebar.fit)
         c = self.page.inner
 
-        top = tk.Frame(c, bg=PANEL)
+        # Responsive dashboard header: keep the title stable and move secondary
+        # actions into one overflow menu when the available width is limited.
+        top = tk.Frame(c, bg=PANEL, bd=0, highlightthickness=0)
         top.pack(fill="x")
-        brand = tk.Frame(top, bg=PANEL)
-        logo = tk.Canvas(brand, width=38, height=38, bg=PANEL, highlightthickness=0)
-        logo.pack(side="left", padx=(10, 10), pady=8)
-        logo.create_rectangle(1, 4, 37, 30, fill=ACCENT, width=0)          # a screen on a stand
-        logo.create_rectangle(16, 30, 22, 34, fill=ACCENT, width=0)
-        logo.create_rectangle(9, 34, 29, 37, fill=ACCENT, width=0)
-        logo.create_polygon(15, 10, 15, 24, 27, 17, fill=ON_ACCENT)
-        name = tk.Frame(brand, bg=PANEL)
+        top.pack_propagate(False)
+
+        heading = tk.Frame(top, bg=PANEL)
+        menu = self.btn(heading, "☰", self.sidebar.toggle, small=True)
+        menu.pack(side="left", padx=(4, 10))
+        name = tk.Frame(heading, bg=PANEL)
         name.pack(side="left")
-        tk.Label(name, text="Tanghal Deck", font=(UI_FONT, 16, "bold"), bg=PANEL, fg=FG).pack(anchor="w")
+        tk.Label(name, text="Dashboard", font=(UI_FONT, 18, "bold"), bg=PANEL, fg=FG).pack(anchor="w")
         tk.Label(name, text="Control every screen from one place", font=(UI_FONT, 9), bg=PANEL,
                  fg=MUTED).pack(anchor="w")
+
         cues, restore, check, black = self.events.buttons(top)
         if self.console():
             cues.config(text="⋯  Cue options")
         self.cue_btn, self.header = cues, top
+        close_all_btn = self.btn(top, "Close all", self.close_all, small=True, danger=True)
         red, red_hover = "#c62828", "#a51f1f"         # the only solid red button: easy to find, hard to mistake
         black.config(text="■  EMERGENCY BLACK", bg=red, fg="white", activebackground=red_hover,
                      activeforeground="white", font=(UI_FONT, 10, "bold"))
         black.bind("<Enter>", lambda e: black.config(bg=red_hover))
         black.bind("<Leave>", lambda e: black.config(bg=red))
-        gap = tk.Frame(top, bg=PANEL, width=28, height=1)    # keeps it away from the other buttons
-        flow(top, [brand, cues, restore, check,
-                   self.btn(top, "⚙  Settings", self.open_settings, small=True),
-                   self.btn(top, "▦  Customize", self.open_customize, small=True),
-                   gap, black], right=7)
-        tk.Frame(c, bg=ACCENT, height=2).pack(fill="x", pady=(0, 10))
 
-        bar = self.card(c, fill="x", padx=16)
+        more_menu = tk.Menu(top, tearoff=0, bg=BTN, fg=FG, activebackground=BTN_HOVER,
+                            activeforeground=FG, bd=0, relief="flat", font=(UI_FONT, 10))
+        more_menu.add_command(label="Cue options" if self.console() else "Cue list", command=cues.invoke)
+        more_menu.add_command(label="Restore scenes", command=restore.invoke)
+        more_menu.add_command(label="Pre-event check", command=check.invoke)
+        more_menu.add_separator()
+        more_menu.add_command(label="Close all", command=close_all_btn.invoke)
 
-        tools = []
+        def open_more_actions():
+            try:
+                more_menu.tk_popup(more.winfo_rootx(), more.winfo_rooty() + more.winfo_height())
+            finally:
+                more_menu.grab_release()
 
-        def group(title):
-            tools.append(tk.Label(bar, text=title, bg=CARD, fg=MUTED, font=(UI_FONT, 10, "bold")))
+        more = self.btn(top, "⋯  More actions", open_more_actions, small=True)
+        header_layout = {"job": None}
 
-        def add(text, command, **style):
-            button = self.btn(bar, text, command, small=True, **style)
-            tools.append(button)
-            return button
+        def arrange_header(_event=None):
+            if not top.winfo_exists():
+                return
+            if header_layout["job"] is not None:
+                try:
+                    top.after_cancel(header_layout["job"])
+                except tk.TclError:
+                    pass
+            header_layout["job"] = top.after_idle(layout_header)
 
-        group("Displays")
-        add("Identify", self.identify)
-        add("Refresh", self.refresh)
-        self.test_btn = add("Test mode", self.open_test_mode)
-        group("Remote")
-        add("Remote access", self.open_remote_access)
-        add("Control another PC", self.open_remote_control)
-        add("MIDI Control", self.open_midi_control)
-        group("Camera")
-        add("●  Camera & Live", lambda: open_camera(self))
-        add("✂  Hulma AI Editor", open_editor)
-        add("Close all", self.close_all, danger=True)
-        flow(bar, tools, right=1, pady=5)
+        def layout_header():
+            header_layout["job"] = None
+            if not top.winfo_exists():
+                return
+            top.update_idletasks()
+            width = max(1, top.winfo_width())
+            heading_h = heading.winfo_reqheight()
+            pad = 8
+            heading.place(x=pad, y=6, width=max(120, width - pad * 2), height=heading_h)
+
+            normal = [cues, restore, check, close_all_btn, black]
+            normal_width = sum(w.winfo_reqwidth() for w in normal) + 8 * (len(normal) - 1)
+            available = max(1, width - pad * 2)
+            if width >= 820 and normal_width <= available:
+                more.place_forget()
+                x = pad
+                action_y = heading_h + 14
+                action_h = max(w.winfo_reqheight() for w in normal)
+                for widget in normal:
+                    widget.place(x=x, y=action_y, width=widget.winfo_reqwidth(), height=action_h)
+                    x += widget.winfo_reqwidth() + 8
+                total_h = action_y + action_h + 8
+            else:
+                for widget in normal[:-1]:
+                    widget.place_forget()
+                action_y = heading_h + 14
+                more_h = max(more.winfo_reqheight(), black.winfo_reqheight())
+                more_w = more.winfo_reqwidth()
+                black_w = black.winfo_reqwidth()
+                if width >= 470 and more_w + black_w + 16 <= available:
+                    more.place(x=pad, y=action_y, width=more_w, height=more_h)
+                    black.place(x=width - pad - black_w, y=action_y, width=black_w, height=more_h)
+                    total_h = action_y + more_h + 8
+                else:
+                    more.place(x=pad, y=action_y, width=available, height=more_h)
+                    black.place(x=pad, y=action_y + more_h + 6, width=available,
+                                height=max(black.winfo_reqheight(), 38))
+                    total_h = action_y + more_h + 6 + max(black.winfo_reqheight(), 38) + 8
+            top.configure(height=total_h)
+
+        top.bind("<Configure>", arrange_header, add="+")
+        top.after_idle(layout_header)
+        tk.Frame(c, bg=ACCENT, height=2).pack(fill="x", pady=(0, 6))
 
         status = tk.Frame(c, bg=BG)
         status.pack(fill="x", padx=16, pady=(4, 0))
@@ -3689,6 +3818,11 @@ class App:
         shows, timer, media = (self.sections[key] for key in SECTIONS)
         shows_head = self.section_head(self.card(shows, fill="x", padx=16, pady=(4, 0)), "Displays")
         self.bind_section_drag("displays", shows_head)
+        tools = tk.Frame(shows_head.master, bg=CARD)
+        tools.pack(fill="x", padx=6, pady=2)
+        self.test_btn = self.btn(tools, "Test mode", self.open_test_mode, small=True)
+        flow(tools, [self.btn(tools, "Identify", self.identify, small=True),
+                     self.btn(tools, "Refresh", self.refresh, small=True), self.test_btn])
         self.panels_frame = tk.Frame(shows, bg=BG)
         self.panels_frame.pack(fill="x", padx=6)
         self.build_panels()
@@ -3806,11 +3940,12 @@ class App:
         self.set_media_extra(self.media_extra)
 
     def navigate_section(self, key):
-        """Scroll to a dashboard section using the modern navigation strip."""
+        """Scroll to a dashboard section, from the sidebar or the View menu."""
         if key == "overview":
             self.page.canvas.yview_moveto(0)
             return
         frame = self.sections.get(key)
+        self.sidebar.mark(key)
         if frame is None or key in self.hidden:
             messagebox.showinfo("Section hidden", "This section is currently hidden. Use Customize to show it again.",
                                 parent=self.root)
@@ -4515,34 +4650,14 @@ class App:
             widget.bind("<ButtonPress-1>", press, add="+")
 
     def open_customize(self):
-        old = getattr(self, "customize_win", None)
-        if old is not None and old.winfo_exists():
-            old.lift()
-            return
-        win = self.customize_win = tk.Toplevel(self.root)
-        win.title("Customize dashboard")
-        win.configure(bg=BG)
-        win.transient(self.root)
-        win.minsize(430, 420)
-        height = min(760, win.winfo_screenheight() - 120)
-        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - 540) // 2)
-        win.geometry(f"540x{height}+{x}+{max(0, self.root.winfo_rooty())}")
+        self.open_settings("Dashboard")
 
-        head = tk.Frame(win, bg=PANEL, padx=20, pady=12)
-        head.pack(side="top", fill="x")
-        tk.Label(head, text="Customize dashboard", bg=PANEL, fg=FG, font=(UI_FONT, 15, "bold")).pack(anchor="w")
-        tk.Label(head, text="Changes are applied and saved right away.", bg=PANEL, fg=MUTED,
-                 font=(UI_FONT, 9)).pack(anchor="w")
-        foot = tk.Frame(win, bg=PANEL, padx=20, pady=12)
-        foot.pack(side="bottom", fill="x")
-        body = ScrollFrame(win)
-        body.pack(fill="both", expand=True)
-        self.wheel_targets[str(win)] = body.scroll
-
+    def build_customize(self, holder, win):
+        """The Customize dashboard controls, inside the Dashboard page of Settings."""
         def section(title, hint=""):
-            tk.Label(body.inner, text=title, bg=BG, fg=MUTED,
-                     font=(UI_FONT, 9, "bold")).pack(anchor="w", padx=20, pady=(14, 4))
-            box = self.card(body.inner, fill="x", padx=16)
+            tk.Label(holder, text=title, bg=BG, fg=MUTED,
+                     font=(UI_FONT, 9, "bold")).pack(anchor="w", padx=16, pady=(12, 4))
+            box = self.card(holder, fill="x", padx=12)
             inside = tk.Frame(box, bg=CARD, padx=14, pady=10)
             inside.pack(fill="x")
             if hint:
@@ -4641,8 +4756,10 @@ class App:
             self._layout_status.configure(text=f"Applied: {name.split(' — ', 1)[0]}")
 
         def fill():
-            for w in body.inner.winfo_children():
+            for w in holder.winfo_children():
                 w.destroy()
+            tk.Label(holder, text="Dashboard changes are applied and saved right away.", bg=BG, fg=MUTED,
+                     font=(UI_FONT, 9)).pack(anchor="w", padx=16, pady=(8, 0))
 
             row = section("LAYOUT")
             for i, (value, title, about) in enumerate((
@@ -4681,10 +4798,8 @@ class App:
             grid.columnconfigure((0, 1), weight=1, uniform="buttons")
             for n, name in enumerate(CARD_BUTTONS):
                 check(grid, name, f"button:{name}").grid(row=n // 2, column=n % 2, sticky="w", pady=3)
-            tk.Frame(body.inner, bg=BG, height=16).pack()
+            self.btn(holder, "Reset dashboard layout", reset, small=True).pack(anchor="w", padx=12, pady=12)
 
-        self.btn(foot, "Reset to default", reset).pack(side="left")
-        self.btn(foot, "Done", win.destroy, primary=True, width=10).pack(side="right")
         fill()
 
     def current_preview_height(self):
@@ -4831,7 +4946,7 @@ class App:
                        ("Show Current PPT", self.show_current_powerpoint),
                        ("Media", lambda m=m: self.show_media(m)),
                        ("Lyrics", lambda m=m: self.open_lyrics_library(m)),
-                       ("Bible", lambda m=m: scripture.Library(self, m)), ("Copy of", None)))
+                       ("Bible", lambda m=m: workspace.open_bible(self, m)), ("Copy of", None)))
             caption("Manage")
             r2 = tk.Frame(f, bg=CARD)
             r2.pack(fill="x", padx=12, pady=(0, 12))
@@ -5223,12 +5338,49 @@ class App:
         title = tk.Label(top, text="POWERPOINT REMOTE", bg=CARD, fg=FG, font=(UI_FONT, 15, "bold"))
         self.ppt_position = tk.Label(top, text="Slide 1", bg=CARD, fg=ACCENT_TXT, font=(UI_FONT, 12, "bold"))
         self.ppt_note = tk.Label(top, text="", bg=CARD, fg=MUTED, font=(UI_FONT, 10), wraplength=300)
-        end = self.btn(top, "End show", self.ppt_end)
-        layout_btn = self.btn(top, "Customize Layout", self.customize_ppt_remote_layout)
-        previous = self.btn(top, "◀ Previous", self.ppt_previous)
-        self.ppt_next_btn = self.btn(top, "Next ▶", self.ppt_next, primary=True)
-        flow(top, [title, self.ppt_position, self.ppt_note, end, layout_btn, previous, self.ppt_next_btn],
-             right=4, pady=5)
+        controls = tk.Frame(top, bg=CARD)
+        buttons = [self.btn(controls, "End show", self.ppt_end),
+                   self.btn(controls, "Customize Layout", self.customize_ppt_remote_layout),
+                   self.btn(controls, "◀ Previous", self.ppt_previous)]
+        self.ppt_next_btn = self.btn(controls, "Next ▶", self.ppt_next, primary=True)
+        buttons.append(self.ppt_next_btn)
+        top.grid_columnconfigure(2, weight=1)
+
+        def arrange_buttons(e=None):      # reflows the header so nothing is cut off at any window width
+            width = top.winfo_width()
+            if width <= 1:                # not drawn yet: <Configure> will call again
+                width = 1100
+            cell = max(b.winfo_reqwidth() for b in buttons) + 8
+            title_w = int(title.tk.call("font", "measure", title.cget("font"), title.cget("text")))
+            head = title_w + self.ppt_position.winfo_reqwidth() + 40
+            stacked = width < head        # title and slide number no longer fit side by side
+            beside = width >= sum(b.winfo_reqwidth() + 8 for b in buttons) + head + 120
+            columns = 4 if width >= cell * 4 else 2 if width >= cell * 2 else 1
+
+            title.config(wraplength=max(1, width - 24), justify="left")
+            title.grid(row=0, column=0, columnspan=4 if stacked else 1, sticky="w", padx=10, pady=(8, 2) if stacked else 8)
+            self.ppt_position.grid(row=1 if stacked else 0, column=0 if stacked else 1,
+                                   columnspan=4 if stacked else 1, sticky="w", padx=10 if stacked else 0)
+            free = width - head
+            if not stacked and free >= 160:
+                self.ppt_note.config(wraplength=min(300, free - 16))
+                self.ppt_note.grid(row=0, column=2, columnspan=1, sticky="w", padx=8)
+            else:
+                self.ppt_note.config(wraplength=max(1, width - 24), justify="left")
+                self.ppt_note.grid(row=2, column=0, columnspan=4, sticky="w", padx=8)
+
+            for i, b in enumerate(buttons):
+                b.grid(row=i // columns, column=i % columns, sticky="ew", padx=4, pady=3)
+            for i in range(4):
+                controls.grid_columnconfigure(i, weight=1 if i < columns else 0,
+                                              uniform="ppt" if i < columns and not beside else "")
+            if beside:
+                controls.grid(row=0, column=3, columnspan=1, sticky="e", padx=4, pady=5)
+            else:
+                controls.grid(row=3, column=0, columnspan=4, sticky="ew", padx=4, pady=(0, 6))
+        top.bind("<Configure>", arrange_buttons)
+        self.ppt_position.bind("<Configure>", arrange_buttons)   # "Slide 10 of 25" is wider than "Slide 1"
+        arrange_buttons()
         self.ppt_narrow = False
 
         def watch_width(e):
@@ -5611,6 +5763,8 @@ class App:
         self.btn(row, "Start test", lambda: apply(True), primary=True).pack(side="left", padx=4)
         self.btn(row, "Turn off", lambda: apply(False)).pack(side="left", padx=4)
         self.btn(row, "Cancel", d.destroy).pack(side="left", padx=4)
+        d.update_idletasks()
+        d.minsize(d.winfo_reqwidth(), d.winfo_reqheight())
 
     # ---------- live preview ----------
     def grab(self, m):
@@ -5892,8 +6046,8 @@ class App:
         win.configure(bg=CARD)
         win.transient(self.root)
         win.geometry("560x470")
-        win.minsize(500, 420)
-        pad = tk.Frame(win, bg=CARD)
+        page = responsive.Page(self, win, CARD)
+        pad = tk.Frame(page, bg=CARD)
         pad.pack(fill="both", expand=True, padx=18, pady=16)
         tk.Label(pad, text="MIDI CONTROL", bg=CARD, fg=FG, font=(UI_FONT, 15, "bold")).pack(anchor="w")
         tk.Label(pad, text="Connect a MIDI keyboard or pad controller and assign its buttons to Tanghal Deck actions.",
@@ -5923,7 +6077,7 @@ class App:
         connect_btn = self.btn(row, "Connect", toggle_connection, primary=True, small=True, width=11)
         connect_btn.pack(side="right")                 # buttons are placed first so they are never squeezed
         self.btn(row, "Refresh", refresh, small=True).pack(side="right", padx=6)
-        combo.pack(side="left", fill="x", expand=True)
+        combo.pack(side="top", fill="x", pady=(0, 6), before=connect_btn)
         tk.Label(pad, textvariable=status, bg=CARD, fg=MUTED, wraplength=510, justify="left").pack(anchor="w", pady=(6, 12))
         tk.Label(pad, text="ACTION MAPPING", bg=CARD, fg=FG, font=(UI_FONT, 11, "bold")).pack(anchor="w", pady=(4, 6))
         actions = {"Next lyrics slide": "lyrics_next", "Previous lyrics slide": "lyrics_previous",
@@ -5966,19 +6120,20 @@ class App:
             self.midi.learner = None
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", close)
-        win.update_idletasks()      # big enough for everything at any Windows scaling, within the screen
-        width = min(max(560, win.winfo_reqwidth()), win.winfo_screenwidth() - 40)
-        height = min(max(470, win.winfo_reqheight()), win.winfo_screenheight() - 100)
-        win.geometry(f"{width}x{height}")
+        page.fit(560, 470)
+
+    def open_system_center(self):
+        system_center.open_window(self, sys.modules[__name__])
 
     # ---------- settings dialog ----------
     def open_performance(self):
         performance.open_window(self, dict(BG=BG, CARD=CARD, FG=FG, MUTED=MUTED, INPUT=INPUT))
 
-    def open_settings(self):
+    def open_settings(self, start="Appearance"):
         if self.dialog is not None:
             try:
                 if self.dialog.winfo_exists():
+                    self.settings_show(start)
                     self.dialog.lift()
                     self.dialog.focus_force()
                     return
@@ -5990,17 +6145,25 @@ class App:
         dlg.configure(bg=BG)
         dlg.transient(self.root)
         sw, sh = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
-        dlg.geometry(f"640x{min(760, sh - 120)}+{max(0, (sw - 640) // 2)}+40")
-        dlg.minsize(min(360, sw), min(380, sh - 80))
+        width = min(880, sw - 40)
+        dlg.geometry(f"{width}x{min(720, sh - 120)}+{max(0, (sw - width) // 2)}+40")
+        dlg.minsize(min(640, width), min(420, sh - 80))
 
         bottom = tk.Frame(dlg, bg=BG)
         bottom.pack(side="bottom", fill="x", padx=12, pady=10)
         def rewrap(width, parent=None):
             for w in (parent or page.inner).winfo_children():
                 if w.winfo_class() in ("Label", "Checkbutton") and int(str(w.cget("wraplength"))) > 0:
-                    w.config(wraplength=max(200, min(540, width - 80)))
+                    w.config(wraplength=max(160, min(540, width - 60)))
                 rewrap(width, w)
 
+        side = tk.Frame(dlg, bg=PANEL, padx=10, pady=10)
+        side.pack(side="left", fill="y")
+        tk.Label(side, text="Search settings", bg=PANEL, fg=MUTED, font=(UI_FONT, 9)).pack(anchor="w")
+        query = tk.StringVar(dlg)
+        search = tk.Entry(side, textvariable=query, width=20, bg=INPUT, fg=FG, insertbackground=FG,
+                          relief="flat", font=(UI_FONT, 11))
+        search.pack(fill="x", ipady=5, pady=(2, 8))
         page = ScrollFrame(dlg, on_width=lambda width: dlg.after_idle(rewrap, width))
         page.pack(fill="both", expand=True)
         self.wheel_targets[str(dlg)] = page.scroll
@@ -6025,15 +6188,46 @@ class App:
         )
         fmts = {k: tk.StringVar(value=s.get("formats")[k]) for k in DEFAULT_FORMATS}
 
+        pages, tabs = {}, {}
+
+        def add_page(name, holder):
+            pages[name] = holder
+            tabs[name] = self.btn(side, name, lambda: (query.set(""), show(name)), small=True)
+            tabs[name].config(anchor="w")
+            tabs[name].pack(fill="x", pady=2)
+
         def section(title):
-            f = tk.Frame(c, bg=CARD)
+            holder = tk.Frame(c, bg=BG)
+            add_page(title, holder)
+            f = tk.Frame(holder, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
             f.pack(fill="x", padx=12, pady=(12, 0))
-            tk.Label(f, text=title, bg=CARD, fg=ACCENT_TXT, font=(UI_FONT, 12, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+            tk.Label(f, text=title, bg=CARD, fg=ACCENT_TXT, font=(UI_FONT, 13, "bold")).pack(anchor="w", padx=10, pady=(10, 6))
             return f
+
+        def words(widget):
+            own = str(widget.cget("text")) if "text" in widget.keys() else ""
+            return " ".join([own] + [words(child) for child in widget.winfo_children()]).lower()
+
+        def show(name=None):
+            """One page, or with search text every page that mentions all the words."""
+            wanted = query.get().lower().split()
+            found = [n for n, p in pages.items()
+                     if (all(w in f"{n.lower()} {words(p)}" for w in wanted) if wanted else n == name)]
+            for n, p in pages.items():
+                p.pack_forget()
+                self.mark_button(tabs[n], n in found)
+            for n in found:
+                pages[n].pack(fill="x")
+            none.pack_forget()
+            if not found:
+                none.pack(padx=12, pady=20)
+            page.canvas.yview_moveto(0)
+        none = tk.Label(c, text="No settings match your search.", bg=BG, fg=MUTED)
 
         def check(parent, text, var, hint=None):
             tk.Checkbutton(parent, text=text, variable=var, bg=CARD, fg=FG, selectcolor=INPUT,
-                           activebackground=CARD, activeforeground=FG, anchor="w").pack(fill="x", padx=10)
+                           activebackground=CARD, activeforeground=FG, anchor="w", justify="left",
+                           wraplength=540).pack(fill="x", padx=10)
             if hint:
                 tk.Label(parent, text=hint, bg=CARD, fg=MUTED, font=(UI_FONT, 9), anchor="w", justify="left",
                          wraplength=540).pack(fill="x", padx=34, pady=(0, 4))
@@ -6042,7 +6236,7 @@ class App:
             tk.Label(parent, text=label, bg=CARD, fg=MUTED, anchor="w").pack(fill="x", padx=10)
             row = tk.Frame(parent, bg=CARD)
             row.pack(fill="x", padx=10, pady=(0, 6))
-            tk.Entry(row, textvariable=var, bg=INPUT, fg=FG, insertbackground=FG,
+            tk.Entry(row, textvariable=var, width=1, bg=INPUT, fg=FG, insertbackground=FG,
                      relief="flat", font=(UI_FONT, 10)).pack(side="left", fill="x", expand=True, ipady=4)
             self.btn(row, "Browse…", browse, small=True).pack(side="left", padx=(6, 0))
             return row
@@ -6064,11 +6258,24 @@ class App:
         trow.pack(fill="x", padx=10, pady=(0, 8))
         for i, (key, label) in enumerate(THEME_CHOICES):
             cell = tk.Frame(trow, bg=CARD)
-            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=1)
-            colors = THEMES.get(key)
-            tk.Frame(cell, bg=colors["ACCENT"] if colors else CARD, width=10, height=10).pack(side="left")
+            cell.grid(row=0, column=i, sticky="w", padx=(0, 18), pady=1)
+            colors = THEMES[key]
+            look = tk.Canvas(cell, width=120, height=64, bg=colors["BG"], cursor="hand2", highlightthickness=1,
+                             highlightbackground=BORDER)
+            look.create_rectangle(8, 8, 113, 57, fill=colors["CARD"], outline=colors["BORDER"])
+            look.create_rectangle(16, 18, 80, 24, fill=colors["FG"], width=0)
+            look.create_rectangle(16, 38, 58, 50, fill=colors["ACCENT"], width=0)
+            look.bind("<Button-1>", lambda e, k=key: v["theme"].set(k))
+            look.pack()
             tk.Radiobutton(cell, text=label, value=key, variable=v["theme"], bg=CARD, fg=FG, selectcolor=INPUT,
-                           activebackground=CARD, activeforeground=FG).pack(side="left")
+                           activebackground=CARD, activeforeground=FG).pack(anchor="w")
+        def theme_columns(e):          # fewer theme columns in a narrow window
+            cells = trow.winfo_children()
+            widest = max(cell.winfo_reqwidth() for cell in cells) + 18
+            columns = max(1, min(3, e.width // widest))
+            for i, cell in enumerate(cells):
+                cell.grid(row=i // columns, column=i % columns)
+        trow.bind("<Configure>", theme_columns)
         try:
             families = sorted({n for n in tkfont.families(self.root) if not n.startswith("@")}, key=str.lower)
         except Exception:
@@ -6117,7 +6324,7 @@ class App:
             row = tk.Frame(f, bg=CARD)
             row.pack(fill="x", padx=10, pady=3)
             tk.Label(row, text=FORMAT_LABELS[kind], width=13, anchor="w", bg=CARD, fg=FG).pack(side="left")
-            tk.Entry(row, textvariable=fmts[kind], bg=INPUT, fg=FG, insertbackground=FG,
+            tk.Entry(row, textvariable=fmts[kind], width=1, bg=INPUT, fg=FG, insertbackground=FG,
                      relief="flat", font=(UI_FONT, 10)).pack(side="left", fill="x", expand=True, ipady=4)
             self.btn(row, "Default", lambda k=kind: fmts[k].set(DEFAULT_FORMATS[k]), small=True).pack(side="left", padx=(6, 0))
         tk.Label(f, text="Video and audio play through Windows' built-in player, so formats Windows can't decode "
@@ -6166,7 +6373,16 @@ class App:
                 messagebox.showerror("Diagnostics", f"Could not create the report:\n{exc}", parent=dlg)
         self.btn(f, "Export diagnostics report…", export_diagnostics, small=True).pack(anchor="w", padx=10, pady=(0, 10))
 
-        tk.Frame(c, bg=BG, height=12).pack()
+        holder = tk.Frame(c, bg=BG)
+        add_page("Dashboard", holder)
+        custom = tk.Frame(holder, bg=BG)
+        custom.pack(fill="x")
+        self.build_customize(custom, dlg)
+
+        self.settings_show = lambda name: (query.set(""), show(name))
+        query.trace_add("write", lambda *_: show("Appearance"))
+        dlg.bind("<Control-f>", lambda e: search.focus_set())
+        show(start if start in pages else "Appearance")
 
         def save():
             new_formats = {}
@@ -6229,9 +6445,8 @@ class App:
                 self.close_settings()
                 self.open_settings()
 
-        self.btn(bottom, "Save", save, primary=True).pack(side="right", padx=(6, 0))
-        self.btn(bottom, "Cancel", self.close_settings).pack(side="right")
-        self.btn(bottom, "Reset to defaults", reset_all).pack(side="left")
+        flow(bottom, [self.btn(bottom, "Reset to defaults", reset_all), self.btn(bottom, "Cancel", self.close_settings),
+                      self.btn(bottom, "Save", save, primary=True)], right=2)
         dlg.protocol("WM_DELETE_WINDOW", self.close_settings)
         dlg.bind("<Escape>", lambda e: self.close_settings())
 
@@ -6354,6 +6569,12 @@ import app_parts, app_ppt, app_lyrics, app_media, app_timer
 app_parts.adopt(App, globals(), app_ppt.PptPages, app_lyrics.LyricsPages, app_media.MediaPages, app_timer.TimerPages)
 
 if __name__ == "__main__":
+    if os.name == "nt":                     # the taskbar then shows our icon, not Python's
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TanghalDeck.App")
+        except Exception:
+            pass
     if sys.argv[1:2] == ["--camera"]:
         import camera_qt
         name = Settings(SETTINGS_FILE).get("theme")

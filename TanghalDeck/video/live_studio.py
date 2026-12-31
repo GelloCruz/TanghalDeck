@@ -6,12 +6,13 @@ to Facebook, so whatever is on Program is what viewers see. Until the studio is 
 Camera & Live works as before."""
 import json
 import time
+from string import Template
 
 from PySide6.QtCore import QByteArray, Qt, QObject, QPointF, QRectF, QTimer
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QKeySequence, QPainter, QPen, QPainterPath,
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QKeySequence, QPainter, QPen, QPainterPath,
                            QPixmap, QShortcut)
-from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink
-from PySide6.QtWidgets import (QDockWidget, QCheckBox, QComboBox, QFileDialog, QFrame, QGraphicsItem, QHBoxLayout, QLabel,
+from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QScreenCapture, QVideoSink
+from PySide6.QtWidgets import (QDockWidget, QCheckBox, QComboBox, QFileDialog, QFrame, QGraphicsItem, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea,
                                QSlider, QTabWidget, QVBoxLayout, QWidget)
 
@@ -19,6 +20,7 @@ TRANSITIONS = ("Fade", "Cut", "Fade through black", "Slide", "Wipe", "Zoom")
 PLACES = {"Top left": (0, 0), "Top right": (1, 0), "Bottom left": (0, 1), "Bottom right": (1, 1)}
 FULL_FRAME = "Full frame"
 MAX_CAMERAS = 8
+SCREEN = "screen:"              # source keys of displays start with this
 
 
 def device_key(device):
@@ -91,6 +93,75 @@ class Feed(QObject):
         if self.camera:
             self.camera.stop()
             self.session.setCamera(None)
+        self.camera = self.session = self.sink = None
+
+
+class ScreenFeed(QObject):
+    """One display as a source. Same interface as Feed, so Preview, Program and transitions just work."""
+
+    def __init__(self, main, name, source, changed):
+        super().__init__()
+        self.main, self.source, self.changed = main, source, changed
+        self.key = SCREEN + name
+        if isinstance(source, dict):                       # one of the app's test displays
+            self.name = name[6:] + "  (test)"
+        else:
+            self.name = name.replace("\\\\.\\", "")
+        self.camera = self.session = self.sink = self.frame = None
+        self._image, self._stale = QImage(), False
+        self.error = ""
+        self.timer = QTimer(self, timeout=self.grab_test, interval=500)
+
+    def start(self):
+        self.stop()
+        self.error = ""
+        if isinstance(self.source, dict):
+            self.camera = True
+            self.timer.start()
+            self.grab_test()
+            return
+        self.camera = QScreenCapture()
+        self.camera.setScreen(self.source)
+        self.camera.errorOccurred.connect(self.failed)
+        self.session, self.sink = QMediaCaptureSession(), QVideoSink()
+        self.sink.videoFrameChanged.connect(self.receive)
+        self.session.setScreenCapture(self.camera)
+        self.session.setVideoSink(self.sink)
+        self.camera.start()
+
+    def receive(self, frame):
+        if frame.isValid():
+            self.frame, self._stale, self.error = frame, True, ""
+            self.changed()
+
+    def failed(self, *details):
+        self.error = str(details[-1] or "Capture error")
+
+    def grab_test(self):
+        t, image = self.source, QImage()
+        if t.get("image"):
+            image = QImage(t["image"])
+        elif t.get("hwnd") and self.main.grab:
+            shot = self.main.grab(t["hwnd"], t["w"], t["h"])
+            if shot:
+                image = QImage(shot.convert("RGBX").tobytes(), shot.width, shot.height,
+                               QImage.Format_RGBX8888).copy()
+        if not image.isNull():
+            self._image = image
+            self.changed()
+
+    image = Feed.image
+
+    def status(self):
+        if self.error:
+            return "Capture error"
+        return "Ready" if self._stale or not self._image.isNull() else "Waiting…"
+
+    def stop(self):
+        self.timer.stop()
+        if self.session:
+            self.camera.stop()
+            self.session.setScreenCapture(None)
         self.camera = self.session = self.sink = None
 
 
@@ -197,38 +268,47 @@ def graphic_rect(frame, image, place, size):
     return QRectF(gap + x * (frame.width() - w - 2 * gap), gap + y * (frame.height() - h - 2 * gap), w, h)
 
 
-STYLE = """
-QMainWindow, QWidget#studio { background:#0f1116; }
-QWidget { color:#e6e8ee; }
-QFrame#card { background:#181b22; border:1px solid #2a2f3a; border-radius:12px; }
-QLabel#previewTag, QLabel#programTag { color:white; font-weight:700; padding:4px 12px; border-radius:6px; }
+STYLE = Template("""
+QMainWindow, QWidget#studio { background:$BG; }
+QWidget { color:$FG; font-family:"Segoe UI"; }
+QFrame#card { background:$PANEL; border:1px solid $BORDER; border-radius:10px; }
+QLabel#previewTag, QLabel#programTag { color:white; font-weight:600; padding:4px 12px; border-radius:4px; }
 QLabel#previewTag { background:#15803d; }
 QLabel#programTag { background:#c62828; }
-QPushButton { background:#2b303b; border:1px solid #3a404d; border-radius:8px; padding:8px 14px; }
-QPushButton:hover { border-color:#6b8cff; }
-QPushButton:disabled { color:#777d8a; }
-QComboBox, QLineEdit, QListWidget { background:#12141a; border:1px solid #343a46; border-radius:8px; padding:6px; }
-QScrollArea, QScrollArea > QWidget > QWidget { background:#181b22; border:none; }
-QTabWidget::pane { border:1px solid #2a2f3a; border-radius:10px; background:#181b22; }
-QDockWidget { font-weight:700; }
-QDockWidget::title { background:#222733; padding:6px 10px; border-radius:6px; }
-QMainWindow::separator { background:#0f1116; width:7px; height:7px; }
-QMainWindow::separator:hover { background:#4f7cff; }
+QPushButton { background:$BTN; border:1px solid $BORDER; border-radius:6px; padding:8px 14px; font-weight:600; }
+QPushButton:hover { background:$BTN_HOVER; border-color:$ACCENT; }
+QPushButton:pressed { background:$ACCENT; color:$ON_ACCENT; }
+QPushButton:disabled { color:$MUTED; }
+QPushButton#take { background:$FG; color:$BG; border-color:$FG; font-weight:700; padding:9px 32px; }
+QPushButton#take:hover { background:$ACCENT_TXT; }
+QFrame#tile QPushButton { padding:5px 6px; }
+QComboBox, QLineEdit, QListWidget { background:$INPUT; border:1px solid $BORDER; border-radius:6px; padding:6px; }
+QScrollArea, QScrollArea > QWidget > QWidget { background:$PANEL; border:none; }
+QTabWidget::pane { border:1px solid $BORDER; border-radius:8px; background:$PANEL; }
+QDockWidget { font-weight:600; }
+QDockWidget::title { background:$CARD; padding:7px 10px; border-radius:6px; }
+QMainWindow::separator { background:$BG; width:7px; height:7px; }
+QMainWindow::separator:hover { background:$ACCENT; }
 QTabBar::tab { background:transparent; padding:9px 14px; border-bottom:2px solid transparent; }
-QTabBar::tab:selected { border-bottom:2px solid #4f7cff; font-weight:700; }
-"""
+QTabBar::tab:selected { border-bottom:2px solid $FG; font-weight:700; }
+""")
 
 
+# columns from left to right (top to bottom in each), column widths, panel heights
+DEFAULT_LAYOUT = ((("preview", "controls", "displays"), ("program", "sources", "tools")), (900, 900),
+                  ((380, 130, 270), (380, 210, 220)))
 PRESETS = {
-    "Default": None,
-    "Big Program": ((("preview", "sources"), ("program", "controls", "tools")), (600, 1300),
-                    ((400, 500), (600, 130, 260))),
-    "Big Preview": ((("preview", "controls", "tools"), ("program", "sources")), (1300, 600),
-                    ((600, 130, 260), (400, 500))),
-    "Tools on the side": ((("preview", "controls", "sources"), ("program",), ("tools",)), (700, 700, 380),
-                          ((500, 130, 250), (900,), (900,))),
-    "Cameras on top": ((("sources", "preview", "controls"), ("tools", "program")), (900, 900),
-                       ((260, 450, 130), (320, 500))),
+    "Default": DEFAULT_LAYOUT,
+    "Multiview": ((("preview", "controls", "displays"), ("program", "sources"), ("tools",)), (750, 750, 340),
+                  ((340, 130, 330), (340, 460), (800,))),
+    "Big Program": ((("preview", "sources", "displays"), ("program", "controls", "tools")), (600, 1300),
+                    ((300, 250, 250), (550, 130, 200))),
+    "Big Preview": ((("preview", "controls", "tools"), ("program", "sources", "displays")), (1300, 600),
+                    ((550, 130, 200), (300, 250, 250))),
+    "Tools on the side": ((("preview", "controls", "sources"), ("program", "displays"), ("tools",)),
+                          (700, 700, 380), ((400, 130, 270), (400, 400), (900,))),
+    "Cameras on top": ((("sources", "preview", "controls"), ("displays", "program", "tools")), (900, 900),
+                       ((230, 420, 130), (230, 340, 210))),
 }
 
 
@@ -256,8 +336,8 @@ class Painter:
     def camera(self, painter, frame, key, fill):
         painter.fillRect(frame, Qt.black)
         feed = self.studio.feeds.get(key)
-        if feed:
-            draw_fit(painter, feed.image(), frame, fill)
+        if feed:                                    # a display is never cropped
+            draw_fit(painter, feed.image(), frame, fill and not key.startswith(SCREEN))
 
     def element(self, painter, frame, name, value):
         if value is None:
@@ -362,7 +442,7 @@ class Monitor(QWidget):
                              frame.width() * k, frame.height() * k)
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor("#181b22"))
+        p.fillRect(self.rect(), QColor(s.colors["PANEL"]))
         if self.program:
             if main.proc and len(main.latest) == main.size[0] * main.size[1] * 4:
                 # the very picture being sent
@@ -376,7 +456,7 @@ class Monitor(QWidget):
             p.scale(k, k)
             p.setClipRect(frame)
             s.painter.camera(p, frame, s.preview["main"], s.fill())
-            if main.overlay.isVisible():                    # the pinned screen, if any
+            if main.overlay.isVisible() and not s.preview["main"].startswith(SCREEN):   # the pinned screen
                 shot = main.overlay.video.videoSink().videoFrame().toImage()
                 draw_fit(p, shot, main.overlay.box(), False)
             s.painter.front(p, frame, s.preview, s.preview, 1)
@@ -474,40 +554,79 @@ class Monitor(QWidget):
 
 
 class Tile(QFrame):
-    """One camera source with its buttons."""
+    """One camera or display with its buttons. Click the picture to preview, double-click to go on air."""
 
     def __init__(self, studio, number, key, name):
         super().__init__(objectName="tile")
-        self.key, self.number = key, number
+        self.key, self.number = key, number             # displays have no number
         self.setFixedWidth(180)
         column = QVBoxLayout(self)
         column.setContentsMargins(6, 6, 6, 6)
-        self.use = QCheckBox(f"{number}. {name}"[:24])
-        self.use.setToolTip(name)
-        self.use.setChecked(key not in studio.unused)
-        self.use.toggled.connect(lambda on: studio.use_camera(key, on))
+        if number:
+            head = QCheckBox(f"{number}. {name}"[:24])
+            head.setChecked(key not in studio.unused)
+            head.toggled.connect(lambda on: studio.use_camera(key, on))
+        else:
+            head = QLabel(name[:26])
+        self.use = head
+        head.setToolTip(name)
         self.picture = QLabel(alignment=Qt.AlignCenter)
         self.picture.setFixedSize(166, 94)
         self.picture.setStyleSheet("background:black;color:#aaa")
+        self.picture.setCursor(Qt.PointingHandCursor)
+        self.picture.mousePressEvent = lambda e: e.button() == Qt.LeftButton and studio.to_preview(key)
+        self.picture.mouseDoubleClickEvent = lambda e: e.button() == Qt.LeftButton and studio.cut_to(key)
         self.note = QLabel()
         keys = QHBoxLayout()
-        self.preview, self.cut = QPushButton("Preview"), QPushButton("Cut")
-        self.cut.setToolTip("Put this camera on air immediately")
+        self.preview, self.cut = QPushButton("Preview"), QPushButton("On air")
+        self.cut.setToolTip("Put this on air immediately")
         self.preview.clicked.connect(lambda: studio.to_preview(key))
         self.cut.clicked.connect(lambda: studio.cut_to(key))
         keys.addWidget(self.preview)
         keys.addWidget(self.cut)
-        for widget in (self.use, self.picture, self.note):
+        for widget in (head, self.picture, self.note):
             column.addWidget(widget)
         column.addLayout(keys)
+
+
+class TileGrid(QScrollArea):
+    """Tiles that wrap to as many columns as the panel is wide."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMinimumSize(200, 130)
+        holder = QWidget()
+        self.grid = QGridLayout(holder)
+        self.grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.setWidget(holder)
+        self.tiles = []
+
+    def fill(self, tiles):
+        for tile in self.tiles:
+            self.grid.removeWidget(tile)
+            tile.hide()
+            tile.deleteLater()
+        self.tiles = list(tiles)
+        self.arrange()
+
+    def arrange(self):
+        columns = max(1, (self.viewport().width() - 12) // 186)
+        for i, tile in enumerate(self.tiles):
+            self.grid.addWidget(tile, i // columns, i % columns)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
 
 
 class Controller(QObject):
     """The studio: its cameras, its two states and its window."""
 
-    def __init__(self, main):
+    def __init__(self, main, colors):
         super().__init__(main)
-        self.main = main
+        self.main, self.colors = main, colors
         try:
             self.saved = json.loads(main.store.value("studio_v1", "{}"))
         except (TypeError, ValueError):
@@ -526,6 +645,9 @@ class Controller(QObject):
         self.timer = QTimer(self, timeout=self.tick, interval=33)
         self.devices = QMediaDevices(self)
         self.devices.videoInputsChanged.connect(self.sync_cameras)
+        app = QGuiApplication.instance()
+        app.screenAdded.connect(lambda _: QTimer.singleShot(500, self, self.sync_displays))
+        app.screenRemoved.connect(lambda _: self.sync_displays())
 
     def fill(self):
         return self.main.store.value("aspect", "16:9") != "16:9"
@@ -575,6 +697,7 @@ class Controller(QObject):
                 check.blockSignals(True)
                 check.setChecked(False)
                 check.blockSignals(False)
+        self.sync_displays()
         self.sync_cameras()
         self.timer.start()
         return True
@@ -625,7 +748,7 @@ class Controller(QObject):
         found = self.cameras()
         present = {key for key, _, _ in found}
         kept = (self.program["main"], self.preview["main"])
-        for key in [k for k in self.feeds if k not in present]:     # unplugged
+        for key in [k for k in self.feeds if k not in present and not k.startswith(SCREEN)]:     # unplugged
             self.feeds[key].stop()
             if key not in kept:             # on air it freezes on the last picture instead of going black
                 del self.feeds[key]
@@ -637,6 +760,27 @@ class Controller(QObject):
             elif not feed and key not in self.unused:
                 feed = self.feeds[key] = Feed(device, self.mark_dirty)
                 feed.name = name
+                feed.start()
+        if self.window:
+            self.build_tiles()
+
+    # ----- displays -----
+    def sync_displays(self):
+        if not self.on:
+            return
+        found = {SCREEN + name: (name, source) for name, source in self.main.all_screens().items()}
+        kept = (self.program["main"], self.preview["main"])
+        for key in [k for k in self.feeds if k.startswith(SCREEN) and k not in found]:
+            self.feeds[key].stop()
+            if key not in kept:             # on air it freezes on the last picture
+                del self.feeds[key]
+        for key, (name, source) in found.items():
+            feed = self.feeds.get(key)
+            if not feed:
+                feed = self.feeds[key] = ScreenFeed(self.main, name, source, self.mark_dirty)
+                feed.start()
+            elif not feed.camera:           # plugged back in
+                feed.source = source
                 feed.start()
         if self.window:
             self.build_tiles()
@@ -665,6 +809,8 @@ class Controller(QObject):
         """The one place where Program changes."""
         self.before = dict(self.program)
         self.program = dict(state)
+        if self.program["main"].startswith(SCREEN):     # a pinned screen would cover it
+            self.main.screen_box.setCurrentText("(none)")
         self.kind, self.began = kind, time.monotonic()
         self.length = self.saved.get("length", 500) / 1000
         self.redraw()
@@ -673,7 +819,7 @@ class Controller(QObject):
         feed = self.feeds.get(key)
         if feed and not feed.image().isNull():
             return True
-        self.message("That camera has no picture yet.")
+        self.message("That source has no picture yet.")
         return False
 
     def to_preview(self, key):
@@ -792,7 +938,7 @@ class Controller(QObject):
                               place=self.place.currentText(), graphic_size=self.graphic_size.value(),
                               layout=self.layout_box.currentText(), lower_size=self.lower_size.value())
             if self.docks:
-                self.saved["dock_state"] = bytes(self.window.saveState().toHex()).decode()
+                self.saved["dock_state_v2"] = bytes(self.window.saveState().toHex()).decode()
         self.main.store.setValue("studio_v1", json.dumps(self.saved))
 
     # ----- live -----
@@ -816,10 +962,9 @@ class Controller(QObject):
         room = self.main.screen().availableGeometry()
         w.resize(min(1200, room.width()), min(800, room.height() - 40))
         w.setMinimumSize(860, 560)
-        w.setStyleSheet(self.main.styleSheet() +
-                        "QFrame#tile{border:2px solid #40444f;border-radius:6px}" + STYLE)
+        w.setStyleSheet(self.main.styleSheet() + STYLE.substitute(self.colors))
         self.docks = []
-        w.setDockNestingEnabled(True)
+        w.setDockOptions(QMainWindow.AnimatedDocks | QMainWindow.AllowNestedDocks)   # no hidden tabs
 
         def button(text, action, style=""):
             b = QPushButton(text)
@@ -859,7 +1004,9 @@ class Controller(QObject):
         bar.addWidget(self.duration)
         bar.addWidget(seconds)
         bar.addWidget(button("CUT", lambda: self.take("Cut")))
-        bar.addWidget(button("TAKE  ▶", self.take, "background:#315fbd;color:white;font-weight:700;padding:8px 26px"))
+        take = button("TAKE  ▶", self.take)
+        take.setObjectName("take")
+        bar.addWidget(take)
         bar.addStretch()
         rows.addLayout(bar)
         bar = QHBoxLayout()
@@ -882,13 +1029,7 @@ class Controller(QObject):
         self.status.setWordWrap(True)
         rows.addWidget(self.status)
 
-        strip = QScrollArea()
-        strip.setWidgetResizable(True)
-        holder = QWidget()
-        self.tile_row = QHBoxLayout(holder)
-        self.tile_row.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        strip.setWidget(holder)
-        strip.setMinimumHeight(220)
+        self.camera_grid, self.display_grid = TileGrid(), TileGrid()
 
         tabs = QTabWidget()
         tabs.setMinimumWidth(340)
@@ -1006,43 +1147,27 @@ class Controller(QObject):
             d.setWidget(widget)
             return d
         preview, program = dock("preview", "Preview", cards[0]), dock("program", "Program", cards[1])
-        panel, sources = dock("controls", "Controls", controls), dock("sources", "Cameras", strip)
+        panel, sources = dock("controls", "Controls", controls), dock("sources", "Cameras", self.camera_grid)
+        displays = dock("displays", "Displays", self.display_grid)
         tools = dock("tools", "Tools", tabs)
-        def default_layout():
-            for d in (preview, program, panel, sources, tools):
-                w.removeDockWidget(d)
-            w.addDockWidget(Qt.TopDockWidgetArea, preview)
-            w.splitDockWidget(preview, panel, Qt.Vertical)
-            w.splitDockWidget(panel, sources, Qt.Vertical)
-            w.splitDockWidget(preview, program, Qt.Horizontal)
-            w.splitDockWidget(sources, tools, Qt.Horizontal)
-            for d in (preview, program, panel, sources, tools):
-                d.show()
-
-            def sizes():                               # after Qt has placed the panels
-                w.layout().activate()
-                w.resizeDocks([preview, panel, sources], [420, 130, 260], Qt.Vertical)
-                w.resizeDocks([preview, program], [900, 900], Qt.Horizontal)
-                w.resizeDocks([sources, tools], [800, 380], Qt.Horizontal)
-            sizes()
-            QTimer.singleShot(0, w, sizes)
-        default_layout()
-        if self.saved.get("dock_state"):
-            w.restoreState(QByteArray.fromHex(self.saved["dock_state"].encode()))
-        self.docks = [preview, program, panel, sources, tools]
-        by_name = {d.objectName(): d for d in self.docks}
+        every = [preview, program, panel, sources, displays, tools]
+        by_name = {d.objectName(): d for d in every}
+        self.arrange(by_name, *DEFAULT_LAYOUT)
+        QTimer.singleShot(0, w, lambda: self.arrange(by_name, *DEFAULT_LAYOUT))   # sizes need a placed window
+        if self.saved.get("dock_state_v2"):
+            QTimer.singleShot(0, w, lambda state=self.saved["dock_state_v2"]:
+                              w.restoreState(QByteArray.fromHex(state.encode())))
+        self.docks = every
 
         def preset(choice):
             if choice == "Save as My layout":
-                self.saved["my_layout"] = bytes(w.saveState().toHex()).decode()
+                self.saved["my_layout_v2"] = bytes(w.saveState().toHex()).decode()
                 self.message("Saved. Choose My layout to bring it back.")
             elif choice == "My layout":
-                if self.saved.get("my_layout"):
-                    w.restoreState(QByteArray.fromHex(self.saved["my_layout"].encode()))
+                if self.saved.get("my_layout_v2"):
+                    w.restoreState(QByteArray.fromHex(self.saved["my_layout_v2"].encode()))
                 else:
                     self.message("Arrange the panels, then choose Save as My layout.")
-            elif choice == "Default":
-                default_layout()
             elif choice in PRESETS:
                 self.arrange(by_name, *PRESETS[choice])
             self.preset_box.setCurrentIndex(0)
@@ -1067,22 +1192,21 @@ class Controller(QObject):
                 action(key)
 
     def build_tiles(self):
-        for tile in self.tiles.values():
-            self.tile_row.removeWidget(tile)
-            tile.hide()
-            tile.deleteLater()
         self.tiles = {}
         chosen = self.pip_camera.currentData()
         self.pip_camera.blockSignals(True)
         self.pip_camera.clear()
         for number, (key, name, _device) in enumerate(self.cameras(), 1):
             tile = self.tiles[key] = Tile(self, number, key, name)
-            self.tile_row.addWidget(tile)
             if key not in self.unused:
                 self.pip_camera.addItem(name, key)
         index = self.pip_camera.findData(chosen)
         self.pip_camera.setCurrentIndex(index if index >= 0 else min(1, self.pip_camera.count() - 1))
         self.pip_camera.blockSignals(False)
+        self.camera_grid.fill(self.tiles.values())
+        screens = [Tile(self, None, key, feed.name) for key, feed in self.feeds.items() if key.startswith(SCREEN)]
+        self.tiles.update({tile.key: tile for tile in screens})
+        self.display_grid.fill(screens)
         self.thumbnails()
 
     def thumbnails(self):
@@ -1099,7 +1223,7 @@ class Controller(QObject):
                 "  ● PREVIEW" if key == self.preview["main"] else ""
             tile.note.setText(state + where)
             colour = "#e5484d" if key == self.program["main"] else \
-                "#22a55a" if key == self.preview["main"] else "#40444f"
+                "#22a55a" if key == self.preview["main"] else self.colors["BORDER"]
             tile.setStyleSheet(f"QFrame#tile{{border:2px solid {colour};border-radius:6px}}")
 
     def message(self, text):

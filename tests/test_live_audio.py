@@ -1,4 +1,5 @@
 """The real Mixer thread and the Router, with fake channels and a fake sound card."""
+import _paths  # noqa: F401
 import collections, time
 import numpy as np
 import camera_live as cl
@@ -140,6 +141,9 @@ def test_record_and_stream_files_get_different_sound(tmp_path):
     record, stream = tmp_path / "record.mp4", tmp_path / "stream.flv"
     cfg = dict(vbitrate="500", abitrate="128", stream_fps="30", rate="48000", channels="Stereo", preset="ultrafast")
     command = camera_qt.encoder(cfg, (64, 36), ports[0], record, str(stream), ports[1])
+    command[command.index("-loglevel") + 1] = "verbose"
+    print("\n========== FFMPEG COMMAND ==========")
+    print("\n".join(command))
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     for n in range(150):
         for channel in (loud, quiet):
@@ -149,6 +153,11 @@ def test_record_and_stream_files_get_different_sound(tmp_path):
     mixer.alive = False
     mixer.sink.close(); mixer.record_sink.close(); process.stdin.close()
     errors = process.stderr.read().decode()
+    print("\n========== FFMPEG STDERR ==========")
+    print(errors)
+    print("========== OUTPUT FILES ==========")
+    print("Record exists:", record.exists(), record.stat().st_size if record.exists() else 0)
+    print("Stream exists:", stream.exists(), stream.stat().st_size if stream.exists() else 0)
     assert process.wait(30) == 0, errors
 
     def peak(path):

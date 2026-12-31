@@ -90,6 +90,51 @@ for _use, _words, _font in (("Sale", "BIG SALE", "Impact"), ("Greeting", "Happy 
                             ("Reaction", "GRABE!", "Segoe UI Black")):
     CATEGORIES[_use] = pack(*[(f"{n} {_use.lower()}", _words, _font, c, c2, o, b, g, d) for n, c, c2, o, b, g, d in _LOOKS50])
 
+
+# 50 more designs: ten each for five occasions
+def _set(sample, rows):
+    return pack(*[(n, words or sample, font, "#" + c, c2 and "#" + c2, o and "#" + o, b and "#" + b, g and "#" + g, d)
+                  for n, words, font, c, c2, o, b, g, d in (row.split(":") for row in rows.split(";"))])
+
+
+CATEGORIES.update({
+    "Fiesta": _set("FIESTA!", "Banderitas::Impact:ffffff:ffd45c:b3261e:::confetti;Pista sa Nayon:Pista sa Nayon:Georgia:fff3c4:e0902a:4a1d00:::stars;"
+                   "Sayawan:SAYAWAN NA:Impact:ffe45c:ff4fa3:2b1055:::burst;Mabuhay:Mabuhay!:Segoe Script:ffffff::0f4d2a:::sparks;"
+                   "Parada:PARADA:Bahnschrift:ffffff:::1d4ed8::confetti;Kainan:Kainan Na!:Comic Sans MS:fff36d:ff8a3d:5a1a00:::;"
+                   "Perya Lights:PERYA NIGHT:Impact:ffffff::::ff7a00:stars;Santacruzan:Santacruzan:Georgia:ffe1ec:ff8fb0:5a0a33:::sparks;"
+                   "Barangay:Barangay Night:Segoe UI Black:ffffff:7ad7ff:0b3550:::;Salo-salo:Salo-salo:Segoe Script:3a2606:::ffe9a8::"),
+    "School": _set("CLASS OF 2027", "Graduation::Georgia:fff3c4:c8922e:3a2606:::stars;Honor Roll:WITH HONORS:Georgia:ffffff:::7a2233::sparks;"
+                   "Lesson Title:Lesson 1:Segoe UI Black:ffffff:::2f5d3a::;Pop Quiz:POP QUIZ:Impact:151515:::ffd23b::burst;"
+                   "Chalk:Math Time:Comic Sans MS:f4f4f4:::1f3d33::;Reminder:REMINDER:Bahnschrift:ffffff:::d97706::;"
+                   "Recognition:Recognition Day:Segoe Script:ffffff:ffe9a8:1d2a5e:::stars;Sports Fest:SPORTS FEST:Impact:ffffff:ff595e:111111:::burst;"
+                   "Science:SCIENCE FAIR:Bahnschrift:e6fffb:35d0c0:063b35:::;Thank You Teacher:Thank you, Teacher:Segoe Script:7a1f5c:::ffe1ec::"),
+    "Business": _set("NEW ARRIVAL", "Fresh Stock::Bahnschrift:111111:::ffffff::;Half Off:50% OFF:Impact:ffffff:::d32f2f::burst;"
+                     "Free Delivery:FREE DELIVERY:Segoe UI Black:ffffff:::15803d::;Order Now:ORDER NOW:Impact:111111:::f2a93b::sparks;"
+                     "Now Open:NOW OPEN:Impact:ffffff::::2dff88:;Price Tag:P99 ONLY:Impact:ffe45c:ff8a3d:5a0000:::;"
+                     "Limited:LIMITED TIME:Bahnschrift:ffffff:::111111::;Premium:Premium Quality:Georgia:f6e7c1:c8922e:2b1b05:::;"
+                     "Hiring:WE ARE HIRING:Segoe UI Black:ffffff:::1d4ed8::;Contact:Message us today:Segoe UI:ffffff:::1e293b::"),
+    "Gaming": _set("VICTORY", "Win Screen::Impact:fff3c4:f2a93b:3a0d00::ffb300:burst;Defeat:DEFEAT:Impact:ffd0d0:b91c1c:1a0000:::;"
+                   "Player One:PLAYER 1:Bahnschrift:ffffff::::22b8ff:;Boss Fight:BOSS FIGHT:Impact:ffffff:ff3b30:2a0000::ff2a00:;"
+                   "Level Up Text:LEVEL UP!:Segoe UI Black:d6ff57:39d353:062b12:::sparks;Combo:COMBO x10:Impact:ffe45c:ff5c8a:2b1055:::stars;"
+                   "Respawn:RESPAWN:Bahnschrift:ffffff::::9b5cff:;Clutch:CLUTCH!:Impact:151515:::d6ff57::burst;"
+                   "Stream Start:STARTING SOON:Segoe UI Black:ffffff:c9a7ff::1a0b3d::;GG:GG WP:Impact:ffffff:7ad7ff:0b1d3a:::confetti"),
+    "Love": _set("I love you", "Sweetheart::Segoe Script:ffffff:ff8fab:8b0f3a:::sparks;Forever:Forever & Always:Georgia:ffe1e8::5a0a1f:::;"
+                 "Anniversary:Happy Anniversary:Segoe Script:fff3c4:e0b65c:3a2606:::stars;Save Our Date:We're Getting Married:Georgia:2b2118:::f6efdc::;"
+                 "Just Married:JUST MARRIED:Bahnschrift:ffffff:::b83b6b::confetti;Mahal Kita:Mahal Kita:Segoe Script:ffffff::::ff2fa0:;"
+                 "Mothers Day:Happy Mother's Day:Comic Sans MS:ffffff:ffd1e8:7a1f5c:::;Fathers Day:Happy Father's Day:Georgia:e6f0ff:8fbaff:0b1d4d:::;"
+                 "Miss You:Miss you:Segoe Print:dfeaff:::27324f::;Thank You Love:Thank you:Segoe Script:7a2233:::ffe1e8::"),
+})
+
+
+
+# 61 more: ten colour styles for each of six uses, and one extra
+for _use, _words, _font in (("Food", "SARAP!", "Impact"), ("Travel", "Tara na!", "Segoe Script"),
+                            ("Sports", "GAME DAY", "Impact"), ("Church event", "Youth Night", "Georgia"),
+                            ("Announce", "PAUNAWA", "Bahnschrift"), ("Social", "FOLLOW US", "Segoe UI Black")):
+    CATEGORIES[_use] = pack(*[(f"{n} {_use.lower()}", _words, _font, c, c2, o, b, g, d) for n, c, c2, o, b, g, d in _LOOKS50])
+CATEGORIES["Social"] += pack(("Thanks for watching", "Thanks for watching!", "Segoe Script", "#ffffff", "#ffd45c",
+                              "#3a2606", "", "", "stars"))
+
 def lines_of(text, metrics, wide):
     out = []
     for part in text.split("\n"):

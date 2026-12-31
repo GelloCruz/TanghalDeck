@@ -301,7 +301,7 @@ def plan_auto_edit(clips, style_name, title="", target=None):
     target = style["target"] if target is None else target
     steps, kept = [], []
     total = sum(map(length, clips))
-    steps.append(("note", {}, f"Sige, {style_name} style. First I will watch the {total:.0f} segundong footage."))
+    steps.append(("note", {}, f"Okay, {style_name} style. First I will watch the {total:.0f} seconds of footage."))
 
     for c in list(clips):
         m, a, b = c["media"], c["start"], c["end"]
@@ -317,7 +317,7 @@ def plan_auto_edit(clips, style_name, title="", target=None):
         at = a
         for s, e in ranges:
             if s - at > .05:
-                why = 'black screen' if any(x < s and y > at for x, y in black) else "tahimik"
+                why = 'black screen' if any(x < s and y > at for x, y in black) else "silence"
                 parts.append((at, s, False, why, False))
             points, scenes = shot_points(m, s, e, style["shot"])
             edges = [s, *points, e]
@@ -474,24 +474,71 @@ def project_length(clips, layers):
     return max([video] + [l["start"] + l["dur"] for l in layers])
 
 
-def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", progress=lambda done, total: None, layers=(), sounds=(), height=1080, crf=20, cancel=None, size=None, duck=.75, fps=30, gpu=False):
+LAYERS_PER_PASS = 150                   # keeps the command short enough for Windows
+
+
+def stays_still(l):
+    """Text or a picture that only appears and disappears."""
+    return (l["kind"] in ("text", "image") and not any(l.get(key) for key in ("anim", "fadein", "fadeout", "keys", "blurbg")))
+
+
+def ink_box(picture):
+    """(left, top, width, height) of what is not see-through in a QImage, or None."""
+    from PySide6.QtGui import QImage
+    img = picture.convertToFormat(QImage.Format_RGBA8888)
+    alpha = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())[:, 3:img.width() * 4:4]
+    rows, cols = np.flatnonzero(alpha.any(axis=1)), np.flatnonzero(alpha.any(axis=0))
+    if not rows.size:
+        return None
+    left, top = int(cols[0]) & ~1, int(rows[0]) & ~1
+    return left, top, int(cols[-1]) + 1 - left, int(rows[-1]) + 1 - top
+
+
+def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", progress=lambda done, total: None, layers=(), sounds=(), height=1080, crf=20, cancel=None, size=None, duck=.75, fps=30, gpu=False, peek=""):
     """Render every clip to the same format, join them, then mix in voiceover and music."""
     k = height / 1080
     W, H = (round(n * k / 2) * 2 for n in (size or SIZES[int(vertical)]))
+    showing = [l for l in layers if l["start"] < project_length(clips, layers) and not (l.get("capbg") and clips)]
+    passes, held = 0, 0                 # still words and pictures share a pass; see flush() below
+    for l in showing:
+        held = held + 1 if stays_still(l) else 0
+        passes += held % LAYERS_PER_PASS == 1 if held else 1
     steps = (len(clips) + 1 + (not clips) + any(c["trans"] for c in clips[1:]) + bool(voiceover or sounds)
-             + len(layers) + (project_length(clips, layers) > sum(map(length, clips)) + .01))
+             + passes + (project_length(clips, layers) > sum(map(length, clips)) + .01))
     done_steps = 0
+    # the percent follows seconds of video to render, not the number of steps; copying is nearly free
+    total_long = project_length(clips, layers)
+    full_passes = (steps - len(clips) - 1 - (not clips) - bool(voiceover or sounds))
+    work = max(.1, sum(map(length, clips)) + total_long * (full_passes + (.02 if clips else 1)
+                                                           + (.05 if voiceover or sounds else 0)))
+    done_work = 0.0
     encoder = gpu_encoder() if gpu else None
 
     def run(*args):
-        nonlocal done_steps
+        nonlocal done_steps, done_work
         import imageio_ffmpeg
-        progress(done_steps, steps)
+        progress(int(min(done_work, work) / work * steps * 1000), steps * 1000)
         args = list(args)
         if encoder and "libx264" in args:
             i = args.index("libx264") - 1
             args[i:i + 6] = ["-c:v", encoder[0], *encoder[1](crf)]        # replaces codec, preset and crf
         log = os.path.join(tmp, "ffmpeg.log")
+        meter = os.path.join(tmp, "progress.txt")
+        seconds = float(args[args.index("-t", args.index("-map")) + 1]) if "-map" in args and "-t" in args[args.index("-map"):] \
+            else project_length(clips, layers)
+        copying = any(a in ("-c", "-c:v") and args[i + 1] == "copy" for i, a in enumerate(args[:-1]))
+        cost = seconds * ((.05 if voiceover or sounds else 1) if copying and "-filter_complex" in args else .02 if copying else 1)
+        if os.path.isfile(meter):
+            os.remove(meter)            # the last step's numbers must not count for this one
+        if peek and "-filter_complex" in args:      # a second, tiny output: what the export looks like right now
+            graph = args[args.index("-filter_complex") + 1]
+            label = next((args[i + 1] for i, a in enumerate(args[:-1])
+                          if a == "-map" and args[i + 1].startswith("[") and args[i + 1] not in ("[a]", "[safe]")), None)
+            if label:
+                args[args.index("-filter_complex") + 1] = (
+                    f"{graph};{label}split[kept][look];[look]fps=2,scale=360:-2:out_range=full,format=yuvj420p[peek]")
+                args[next(i for i, a in enumerate(args) if a == label and args[i - 1] == "-map")] = "[kept]"
+                args += ["-map", "[peek]", "-t", f"{seconds:.3f}", "-update", "1", "-q:v", "5", "-f", "image2", peek]
         if "-filter_complex" in args:
             at = args.index("-filter_complex")
             if len(args[at + 1]) > 6000:        # Windows limits the length of a command
@@ -499,7 +546,7 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
                 old = imageio_ffmpeg.get_ffmpeg_version() < "7"
                 args[at:at + 2] = ["-filter_complex_script" if old else "-/filter_complex", str(script)]
         with open(log, "wb") as errors:
-            job = subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-y", *args],
+            job = subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-y", "-progress", meter, *args],
                                    stdout=subprocess.DEVNULL, stderr=errors, creationflags=NO_WINDOW)
             while True:
                 try:
@@ -508,11 +555,17 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
                 except subprocess.TimeoutExpired:
                     if cancel and cancel.is_set():
                         job.kill()
+                    made = re.findall(r"out_time_us=(\d+)", Path(meter).read_text("ascii", "replace")[-600:]
+                                      if os.path.isfile(meter) else "")
+                    if made:
+                        part = min(.99, int(made[-1]) / 1e6 / max(seconds, .1))
+                        progress(int(min(done_work + part * cost, work) / work * steps * 1000), steps * 1000)
         if cancel and cancel.is_set():
             raise RuntimeError('Cancelled.')
         if job.returncode:
             raise RuntimeError(Path(log).read_text("utf-8", "replace")[-600:])
         done_steps += 1
+        done_work += cost
 
     parts = []
     for n, c in enumerate(clips):
@@ -625,10 +678,31 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-c:a", "aac", "-ar", "48000", "-ac", "2",
             "-t", f"{total:.3f}", longer)
         joined = longer
-    for n, l in enumerate(layers):          # one pass per layer: simple, and no limit on how many
+    held = []                           # (inputs, scale filters, x, y, shown from, shown until)
+
+    def flush():
+        """All the collected words and pictures go on in one pass, not one render each."""
+        nonlocal joined
+        if not held:
+            return
+        inputs, graph, last = [], [], "0:v"
+        for i, (source, size, x, y, a, b) in enumerate(held, 1):
+            inputs += ["-i", source]
+            graph.append(f"[{i}:v]{size}[f{i}];[{last}][f{i}]overlay={x}:{y}:eof_action=repeat:"
+                         f"enable='between(t,{a:.3f},{b - .001:.3f})'[o{i}]")
+            last = f"o{i}"
+        graph.append(f"[{last}]format=yuv420p[v]")
+        target = os.path.join(tmp, f"held{done_steps}.mp4")
+        run("-i", joined, *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "0:a", *encode, target)
+        joined = target
+        held.clear()
+
+    for n, l in enumerate(layers):
         a, b = l["start"], l["start"] + l["dur"]
         if a >= total or (l.get("capbg") and clips):    # caption screen: only when there is no video
             continue
+        if not stays_still(l):
+            flush()                         # keeps the layers in their stacking order
         if l["kind"] == "blur":             # hide a part of the picture
             w = max(16, min(W, int(W * l["scale"]) // 2 * 2))
             h = max(16, min(H, int(W * l["scale"] * l["ratio"]) // 2 * 2))
@@ -650,8 +724,16 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
         x, y = f"(W-w)/2+{l['x'] * k}", f"(H-h)/2+{l['y'] * k}"
         if l["kind"] == "text":
             source = os.path.join(tmp, f"layer{n}.png")
-            text_picture(l["text"], W, H, l.get("font", "Arial"), l).save(source)
-            extra, size = ["-loop", "1", "-i", source], f"scale=trunc(iw*{l['scale']}/2)*2:-2"
+            picture = text_picture(l["text"], W, H, l.get("font", "Arial"), l)
+            if stays_still(l) and not l.get("rot"):     # keep only the part with letters: much less to blend
+                box = ink_box(picture)
+                if box:
+                    bx, by, bw, bh = box
+                    picture = picture.copy(bx, by, bw, bh)
+                    x = f"{(W - W * l['scale']) / 2 + l['x'] * k + bx * l['scale']:.1f}"
+                    y = f"{(H - H * l['scale']) / 2 + l['y'] * k + by * l['scale']:.1f}"
+            picture.save(source)
+            extra, size = ["-loop", "1", "-i", source], f"scale='max(2,trunc(iw*{l['scale']}/2)*2)':-2"
             anim = l.get("anim", "")
             if anim:
                 size += f",format=rgba,fade=t=in:st={a:.3f}:d=0.4:alpha=1"
@@ -706,6 +788,11 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
             extra = ["-loop", "1", "-framerate", str(fps), *extra]          # a fade needs more than one frame
         # a still picture has only one frame, so it must be held; a looped one must stop with the video
         ending = ("eof_action=pass" if l["kind"] != "image" else "shortest=1" if "-loop" in extra else "eof_action=repeat")
+        if stays_still(l):
+            held.append((extra[-1], size, x, y, a, b))
+            if len(held) >= LAYERS_PER_PASS:
+                flush()
+            continue
         target = os.path.join(tmp, f"over{n}.mp4")
         shown = f"{ending}:enable='between(t,{a:.3f},{b:.3f})'"
         graph = f"[1:v]{size}[fg];[0:v][fg]overlay={x}:{y}:{shown},format=yuv420p[v]"
@@ -715,6 +802,7 @@ def export(clips, out, vertical, tmp, text_picture, voiceover="", music="", prog
         run("-i", joined, *extra, "-filter_complex", graph,
             "-map", "[v]", "-map", "0:a", *encode, target)
         joined = target
+    flush()
     if not (voiceover or sounds):
         shutil.move(joined, out)
         return

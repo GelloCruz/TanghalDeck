@@ -1,4 +1,5 @@
 """Scripture library: search Bible versions and present verses on a display."""
+import _paths  # noqa: F401
 import csv, json, re, sys, xml.etree.ElementTree as ET
 import tkinter as tk
 from pathlib import Path
@@ -248,13 +249,14 @@ class Library:
         except (OSError, ValueError):
             pass
         self.bibles, self.results = {}, []
-        for folder in (Path(__file__).parent / "bibles", self.user_dir):
+        for folder in (Path(_paths.ROOT) / "bibles", self.user_dir):
             for f in sorted(folder.glob("*.json")):
                 try:
                     self.bibles[f.stem] = read_bible(f)
                 except Exception as e:
                     print("Could not load", f, e)
-        win = self.win = tk.Toplevel(app.root)
+        import workspace
+        win = self.win = workspace.host(app, f"bible:{mon.idx}", mon)
         win.title(f"Scripture Library – {app.display_name(mon)}")
         win.configure(bg=ui.BG)
         top = tk.Frame(win, bg=ui.BG)
@@ -280,8 +282,30 @@ class Library:
         self.version.pack(side="left", padx=6)
         self.version.bind("<<ComboboxSelected>>", lambda e: self.change_version())
         app.btn(top, "Search", self.run, small=True, primary=True).pack(side="left")
-        app.btn(top, "Import version…", self.import_version, small=True).pack(side="left", padx=(6, 0))
-        app.btn(top, "Add Bible Verse…", self.add_custom_verse, small=True).pack(side="left", padx=(6, 0))
+        extras = [app.btn(win, "Import version…", self.import_version, small=True),
+                  app.btn(win, "Add Bible Verse…", self.add_custom_verse, small=True)]
+        second = tk.Frame(win, bg=ui.BG)       # used when the window is too narrow for one row
+
+        def place_extras(e=None):
+            need = sum(b.winfo_reqwidth() + 6 for b in extras) + 480
+            narrow = 1 < win.winfo_width() < need
+            if narrow == getattr(second, "_narrow", None):
+                return
+            second._narrow = narrow
+            for b in extras:
+                b.pack_forget()
+            if narrow:
+                second.pack(fill="x", padx=10, pady=(0, 8), after=top)
+                for i, b in enumerate(extras):
+                    b.pack(in_=second, side="left", fill="x", expand=True, padx=(6 if i else 0, 0))
+                    b.lift()
+            else:
+                second.pack_forget()
+                for b in extras:
+                    b.pack(in_=top, side="left", padx=(6, 0))
+                    b.lift()
+        win.bind("<Configure>", place_extras, add="+")
+        place_extras()
         self.fill_versions()
         tk.Label(win, text="Import version needs a Bible file saved on this computer: Zefania XML, CSV/TSV "
                  "(book, chapter, verse, text) or JSON (all 66 books). PDF and Word files will not work.",
@@ -290,6 +314,7 @@ class Library:
 
         foot = tk.Frame(win, bg=ui.BG)
         foot.pack(fill="x", padx=10, pady=8, side="bottom")
+        app.btn(foot, "Default", self.reset_style, small=True).pack(side="right")
         app.btn(foot, "Present", self.present, primary=True).pack(side="left")
         app.btn(foot, "◀ Previous", lambda: self.step(-1), small=True).pack(side="left", padx=6)
         app.btn(foot, "Next ▶", lambda: self.step(1), small=True).pack(side="left")
@@ -299,12 +324,11 @@ class Library:
         self.delete_btn.pack(side="left", padx=(5, 0))
         self.edit_btn.config(state="disabled")
         self.delete_btn.config(state="disabled")
-        app.btn(foot, "Default", self.reset_style, small=True).pack(side="right")
         self.status = tk.Label(foot, text="Try: John 3:16-18, Juan 3:16, Psalm 23, or words such as: faith hope love",
                                bg=ui.BG, fg=ui.MUTED, anchor="w")
         self.status.pack(side="left", fill="x", expand=True, padx=10)
         stage_row = tk.Frame(win, bg=ui.BG)     # same stage screen as in Saved Lyrics, just above Present
-        stage_row.pack(fill="x", padx=10, side="bottom")
+        stage_row.pack(fill="x", padx=10, pady=(14, 0), side="bottom")
         tk.Label(stage_row, text="Stage screen", bg=ui.BG, fg=ui.FG).pack(side="left")
         pick = self.stage_pick = ttk.Combobox(stage_row, state="readonly", width=26,
                                               postcommand=lambda: app.fill_stage_picker(pick, "scripture"))

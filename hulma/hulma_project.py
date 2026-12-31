@@ -121,6 +121,8 @@ def save(ed, ask=False):
         QMessageBox.warning(ed, "Save", f"Could not save: {error}")
         return False
     ed.project_path, ed.saved = path, text
+    import hulma_home
+    hulma_home.remember(path)
     ed.log(f"Saved: {os.path.basename(path)}")
     ed.setWindowTitle(f"{os.path.basename(path)} - Hulma AI Editor")
     ed.statusBar().showMessage(f"Saved: {path}", 4000)
@@ -136,10 +138,10 @@ def may_discard(ed):
     return save(ed) if answer == QMessageBox.Save else answer == QMessageBox.Discard
 
 
-def open_project(ed):
+def open_project(ed, path=None):
     if ed.busy() or ed.pending or not may_discard(ed):
         return
-    path = QFileDialog.getOpenFileName(ed, "Open Project", "", "Hulma project (*.hulma)")[0]
+    path = path or QFileDialog.getOpenFileName(ed, "Open Project", "", "Hulma project (*.hulma)")[0]
     if not path:
         return
     try:
@@ -149,6 +151,8 @@ def open_project(ed):
         return QMessageBox.warning(ed, "Open", f"Could not open: {error}")
     if missing is None:
         return ed.log("Opening cancelled.")
+    import hulma_home
+    hulma_home.remember(path)
     # with files missing, Save must not silently write over the full project
     ed.project_path, ed.saved = ("", "") if missing else (path, "" if ed.relinked else data(ed))
     if missing:
@@ -234,7 +238,9 @@ def export(ed, out, text_picture, picked=None):
     ed.progress = export_ui.Card(ed, out, cancel)
     # a private copy of everything, so that editing can go on while this renders
     own = lambda item: {k: v if k == "media" else copy.deepcopy(v) for k, v in item.items()}
-    args = dict(picked, voiceover=ed.voiceover, layers=[own(l) for l in ed.layers],
+    peek = os.path.join(temp_dir, "peek.jpg")
+    ed.progress.peek = peek
+    args = dict(picked, peek=peek, voiceover=ed.voiceover, layers=[own(l) for l in ed.layers],
                 sounds=[own(s) for s in ed.sounds] + ed.pip.export_sounds(),
                 progress=ed.progressed.emit, duck=ed.duck, cancel=cancel, size=ed.canvas)
     clips, vertical = [own(c) for c in ed.clips], ed.vertical

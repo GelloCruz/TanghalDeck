@@ -4,6 +4,7 @@ The native Steinberg host is preferred when its executable is present. It runs
 as a separate process; calls are made by Channel's capture worker, never by the
 mixer's timed output thread. Pedalboard remains the development fallback.
 """
+import _paths  # noqa: F401
 import base64
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def transfer_channel_vst_chain(source, target):
 
 def find_native_host():
     """Locate the separately-built host in a source checkout or PyInstaller app."""
-    roots = [Path(__file__).resolve().parent]
+    roots = [Path(_paths.ROOT)]
     frozen = getattr(__import__("sys"), "_MEIPASS", None)
     if frozen:
         roots.insert(0, Path(frozen))

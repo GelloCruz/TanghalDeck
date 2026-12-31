@@ -19,8 +19,8 @@ class Setup(QDialog):
         panel = ed.music_panel
         self.music = QComboBox(); self.music.addItems([panel.auto.itemText(i) for i in range(panel.auto.count())])
         self.music.setCurrentText(panel.auto.currentText())
-        self.beat = QCheckBox("Isabay ang cuts sa beat"); self.beat.setChecked(panel.beat.isChecked())
-        self.captions = QCheckBox("Lagyan ng captions")
+        self.beat = QCheckBox("Sync cuts to the beat"); self.beat.setChecked(panel.beat.isChecked())
+        self.captions = QCheckBox("Add captions")
         for label, widget in (("Style", self.style), ("Haba", self.seconds), ("Aspect ratio", self.aspect),
                               ("Music", self.music), ("", self.beat), ("", self.captions)):
             form.addRow(label, widget)

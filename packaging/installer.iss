@@ -6,6 +6,7 @@
 #define AppExe "DisplayControl.exe"
 
 [Setup]
+SourceDir=..
 AppId={{8C1B3A52-5E0F-4D6B-9A44-DC2026D15B1A}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -17,7 +18,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=installer_output
 OutputBaseFilename=TanghalDeck_Setup
-SetupIconFile=icon.ico
+SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2
 SolidCompression=yes

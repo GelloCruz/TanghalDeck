@@ -3,6 +3,7 @@
 These tests intentionally avoid importing PySide6 so they can run in a
 headless CI environment; interactive widget behavior still needs Windows GUI QA.
 """
+import _paths  # noqa: F401
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

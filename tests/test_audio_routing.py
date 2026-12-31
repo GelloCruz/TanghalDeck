@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import pytest
 from audio_routing import (BusDeviceRoute, ChannelRoute, DeviceEndpoint,
                            RoutingPlan, built_in_presets, load_plan, save_plan)

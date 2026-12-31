@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import json
 from pathlib import Path
 

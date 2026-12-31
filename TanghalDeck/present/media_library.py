@@ -217,7 +217,8 @@ class LibraryWindow:
         self.asked = set()
         self._search_job = None
 
-        win = self.win = tk.Toplevel(app.root)
+        import workspace
+        win = self.win = workspace.host(app, "media", None)
         win.title("Media Library – Tanghal Deck")
         win.configure(bg=ui.BG)
         width, height = min(1040, win.winfo_screenwidth() - 60), min(660, win.winfo_screenheight() - 100)

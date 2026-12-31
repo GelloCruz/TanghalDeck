@@ -41,20 +41,20 @@ if errorlevel 1 goto needpython
 echo Using:
 %PY% --version
 for /f %%V in ('%PY% -c "from app_version import APP_VERSION; print(APP_VERSION)"') do set "APP_VERSION=%%V"
-if not defined APP_VERSION set "APP_VERSION=1.1.34"
+if not defined APP_VERSION goto versionfail
 
 echo.
 echo [1/4] Installing the shared dependency set...
 %PY% -m pip install --no-warn-script-location --upgrade pip
 if errorlevel 1 goto pipfail
-%PY% -m pip install --no-warn-script-location -r requirements-build.txt
+%PY% -m pip install --no-warn-script-location -r packaging\requirements-build.txt
 if errorlevel 1 goto pipfail
 %PY% -m pip check
 if errorlevel 1 goto pipfail
 
 echo.
 echo [2/4] Building application and portable ZIP...
-%PY% build_windows.py
+%PY% packaging\build_windows.py
 if errorlevel 1 goto buildfail
 
 echo.
@@ -78,7 +78,7 @@ goto noinstaller
 :haveiscc
 echo.
 echo [4/4] Building installer...
-"%ISCC%" "/DAppVersion=%APP_VERSION%" installer.iss
+"%ISCC%" "/DAppVersion=%APP_VERSION%" packaging\installer.iss
 if errorlevel 1 goto isfail
 
 echo.
@@ -87,6 +87,10 @@ echo  BUILD COMPLETE
 echo  Installer : installer_output\TanghalDeck_Setup.exe
 echo  Portable  : TanghalDeck_Portable.zip
 echo ==============================================
+goto done
+
+:versionfail
+echo ERROR: Could not read APP_VERSION from app_version.py. Fix the version file before building.
 goto done
 
 :needpython

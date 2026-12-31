@@ -110,15 +110,26 @@ class Layout:
             if w:
                 w.hide()
         row = QHBoxLayout(); box.addLayout(row)
-        rail = QVBoxLayout(); row.addLayout(rail)
+        holder = QWidget(); rail = QVBoxLayout(holder); rail.setContentsMargins(0, 0, 0, 0)
+        strip = QScrollArea(); strip.setWidgetResizable(True); strip.setFrameShape(QFrame.NoFrame)
+        strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # a short window scrolls, never squashes
+        strip.setStyleSheet("QScrollBar:vertical{width:6px}")
+        strip.setWidget(holder); strip.setFixedWidth(74); row.addWidget(strip)
         self.stack = QStackedWidget(); row.addWidget(self.stack, 1)
         self.rail, group = {}, QButtonGroup(left)
         for name, (glyph, page) in pages.items():
             self.stack.addWidget(page)
             b = QToolButton(); b.setText(f"{glyph}\n{name}"); b.setCheckable(True); b.setFixedWidth(66)
             b.setStyleSheet(RAIL_CSS); b.setFocusPolicy(Qt.NoFocus)
+            b.setMinimumHeight(44)
             b.clicked.connect(lambda _=False, p=page: self.stack.setCurrentWidget(p))
             group.addButton(b); rail.addWidget(b); self.rail[name] = b
+        # opens a window rather than a page, so it is kept out of self.rail
+        three = self.three = QToolButton(); three.setText("\u25c9\n3D"); three.setFixedWidth(66)
+        three.setStyleSheet(RAIL_CSS); three.setFocusPolicy(Qt.NoFocus); three.setMinimumHeight(44)
+        three.setToolTip("3D Animation: select a picture clip on V1 first")
+        three.clicked.connect(lambda _=False: self.animate())
+        rail.addWidget(three)
         rail.addStretch(); self.rail["Media"].setChecked(True)
 
         # The editor already owns the horizontal workspace splitter and the
@@ -147,6 +158,9 @@ class Layout:
 
         button = QPushButton("Customize Layout"); button.setFocusPolicy(Qt.NoFocus)
         menu = QMenu(button); button.setMenu(menu)
+        button.setStyleSheet("QPushButton{padding:4px 26px 4px 10px}")    # room for the arrow
+        button.setFixedHeight(34); button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        button.ensurePolished(); button.setMinimumWidth(button.sizeHint().width())
         bar = root_layout.itemAt(0).layout()
         bar.insertWidget(bar.indexOf(ed.aspect), button)
         for name, sizes, height in (("Default", (360, 620, 340), 270), ("Big preview", (300, 800, 280), 220),
@@ -167,6 +181,17 @@ class Layout:
         brand.setCursor(Qt.PointingHandCursor); brand.setToolTip("Full screen (click or F11)")
         self.click = Click(brand, self.fullscreen)
         QShortcut(QKeySequence("F11"), ed, self.fullscreen)
+
+    def animate(self):
+        import hulma_commands
+        if self.ed.busy():
+            return
+        try:
+            hulma_commands.run(self.ed, dict(action="globe"))
+        except ValueError as problem:
+            if str(problem) != "cancelled":
+                QMessageBox.information(self.ed, "3D Animation",
+                                        f"{problem}.\n\nPut a picture on V1, click it, then press 3D again.")
 
     def fullscreen(self):
         ed = self.ed

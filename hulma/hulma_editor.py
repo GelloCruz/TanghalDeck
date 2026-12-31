@@ -218,7 +218,7 @@ def plain_reply(text):
     text = re.sub(r"[ \t]+\n", "\n", html.unescape(text))
     text = re.sub(r"\n\s*\n+", "\n", text).strip()
     if text.startswith("Hulma:") or not text:
-        return text or "Hulma: (walang laman ang sagot)"
+        return text or "Hulma: (empty reply)"
     return text
 
 
@@ -1288,7 +1288,7 @@ class Editor(QMainWindow):
         self.tick_timer = QTimer(self); self.tick_timer.timeout.connect(self.tick); self.tick_timer.start(30)
         self.loaded.connect(self.media_ready)
         self.exported.connect(self.export_done)
-        self.progressed.connect(lambda n, total: self.progress and not self.progress.wasCanceled() and self.progress.setValue(int(100 * n / total)))
+        self.progressed.connect(lambda n, total: self.progress and not self.progress.wasCanceled() and self.progress.setValue(100 * n / total))
         for keys, fn in ((Qt.Key_Space, self.toggle_play), ("S", self.cut), (Qt.Key_Delete, self.delete), (Qt.Key_Backspace, self.delete),
                          (QKeySequence.Undo, self.undo), (QKeySequence.Redo, self.redo),
                          (Qt.Key_Escape, lambda: (self.director.stop(), self.crew.cancel(), self.keys.clear())),
@@ -1369,9 +1369,10 @@ class Editor(QMainWindow):
                        f"<span style='color:{AMBER};font-size:18px'> ●</span>")
         brand.setStyleSheet("background:transparent")
         bar.addWidget(brand)
-        self.name_box = QLineEdit(); self.name_box.setPlaceholderText('Project title (also used as the video title)')
-        self.name_box.setFixedWidth(280)
-        bar.addSpacing(12); bar.addWidget(self.name_box); self.separator(bar)
+        self.name_box = QLineEdit(); self.name_box.setPlaceholderText('Project title')
+        self.name_box.setToolTip('Also used as the video title')
+        self.name_box.setMinimumWidth(90); self.name_box.setMaximumWidth(280)
+        bar.addSpacing(8); bar.addWidget(self.name_box, 1); self.separator(bar)
         self.aspect = QComboBox(); self.aspect.addItems(["16:9  Landscape", "9:16  Vertical", "1:1  Square", "4:5  Portrait"])
         self.aspect.currentIndexChanged.connect(self.set_aspect)
         self.open_button = self.button("Open", lambda: project.open_project(self), edits=True)
@@ -1387,12 +1388,19 @@ class Editor(QMainWindow):
         self.export_button = self.button("Export video", self.export, primary=True, edits=True)
         bar.addWidget(self.button("⌨", lambda: QMessageBox.information(self, 'Shortcuts', hulma_keys.HELP), tip='Shortcuts (F1)'))
         bar.addWidget(self.export_button)
+        bar.setSpacing(4)
+        for i in range(bar.count()):               # one height and tighter padding, so nothing overlaps
+            w = bar.itemAt(i).widget()
+            if isinstance(w, QPushButton):
+                w.setStyleSheet("padding:4px 10px")
+            if isinstance(w, (QPushButton, QComboBox, QLineEdit)):
+                w.setFixedHeight(34)
 
     def build_media(self, row):
         frame, box = self.panel(row, "Footage")
         frame.setMinimumWidth(175); frame.setMaximumWidth(330)
         frame.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
-        self.import_button = self.button("Import video / picture", self.import_media, "plus", edits=True)
+        self.import_button = self.button("Import", self.import_media, "plus", "Import video or picture", edits=True)
         box.addWidget(self.import_button)
         self.library = QListWidget()
         self.library.setViewMode(QListWidget.IconMode)
@@ -1411,19 +1419,28 @@ class Editor(QMainWindow):
         stage_frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         box.addWidget(self.stage, 1)
         bar = QHBoxLayout(); box.addLayout(bar)
-        self.time = QLabel(); self.time.setFont(QFont("Consolas", 10))
-        bar.addWidget(self.time); bar.addStretch()
-        bar.addWidget(self.button("", lambda: self.skip(-1), "prev", "Previous clip", edits=True))
-        self.play_button = self.button("", self.toggle_play, "play", "Play / pause (Space)", edits=True)
-        self.play_button.setFixedWidth(64)
-        bar.addWidget(self.play_button)
-        bar.addWidget(self.button("", lambda: self.skip(1), "next", "Next clip", edits=True))
-        bar.addStretch()
+        # timecode in the middle, transport buttons centred under it
+        self.time = QLabel(); self.time.setFont(QFont("Consolas", 12))
+        self.time.setAlignment(Qt.AlignCenter)
+        box.addWidget(self.time)
+        bar = QGridLayout(); box.addLayout(bar)
+        bar.setColumnStretch(0, 1); bar.setColumnStretch(2, 1)
+        bar.setColumnMinimumWidth(0, 72); bar.setColumnMinimumWidth(2, 72)
+        transport = QHBoxLayout(); transport.setSpacing(8)
+        previous = self.button("", lambda: self.skip(-1), "prev", "Previous clip", edits=True)
+        self.play_button = self.button("", self.toggle_play, "play", "Play / pause (Space)", primary=True, edits=True)
+        following = self.button("", lambda: self.skip(1), "next", "Next clip", edits=True)
+        for b, width in ((previous, 44), (self.play_button, 72), (following, 44)):
+            b.setFixedSize(width, 36); transport.addWidget(b)
+        bar.addLayout(transport, 0, 1)
         self.info = QLabel(); self.info.setStyleSheet(f"color:{DIM}")
-        bar.addWidget(self.info)
-        self.meter = QProgressBar(); self.meter.setRange(-48, 0); self.meter.setFixedWidth(120)
+        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bar.addWidget(self.info, 0, 0)
+        self.meter = QProgressBar(); self.meter.setRange(-48, 0); self.meter.setMaximumWidth(110)
+        self.meter.setMinimumWidth(60); self.meter.setFixedHeight(16)
         self.meter.setToolTip('Estimated loudness. Red = may distort.')
-        bar.addWidget(self.meter)
+        right = QHBoxLayout(); right.addStretch(); right.addWidget(self.meter, 1)
+        bar.addLayout(right, 0, 2)
 
     def build_side(self, row):
         frame, box = self.panel(row)
@@ -1740,11 +1757,23 @@ class Editor(QMainWindow):
     def import_media(self, paths=None):
         paths = paths or QFileDialog.getOpenFileNames(self, "Import videos", "",
                                                       "Videos, pictures and audio (*.mp4 *.mov *.mkv *.avi *.webm *.wmv *.m4v *.png *.jpg *.jpeg *.bmp *.webp *.mp3 *.wav *.m4a *.aac *.ogg *.flac)")[0]
+        # A drag/drop or file-picker selection can contain the same Windows file
+        # more than once (different case, relative path, or slash direction).
+        # Keep the first spelling and submit only one decode job per real file.
+        unique, seen = [], set()
+        for path in paths:
+            key = os.path.normcase(os.path.realpath(os.path.abspath(os.fspath(path))))
+            if key not in seen:
+                seen.add(key)
+                unique.append(path)
+        paths = unique
         audio = [p for p in paths if p.lower().endswith((".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"))]
         for path in audio:
             hulma_autocaption.to_bin(self, path)
         paths = [p for p in paths if p not in audio]
         self.timeline.update()
+        import hulma_home
+        hulma_home.add_media(paths + audio)       # listed on the Studio home page
         if not paths:
             return
         # Import is a library operation only. A separate, explicit drag or
@@ -1958,7 +1987,7 @@ class Editor(QMainWindow):
                 player.pause()
             elif player.playbackState() != QMediaPlayer.PlayingState:
                 player.setPosition(int(position * 1000)); player.play()
-        self.play_button.setIcon(icon("pause" if playing else "play"))
+        self.play_button.setIcon(icon("pause" if playing else "play", ACCENT_TEXT))
         self.time.setText(f"{clock(position)}  /  {clock(self.duration())}")
         if playing:
             self.stage.update()
@@ -2606,7 +2635,7 @@ class Editor(QMainWindow):
             self.crew.extras = dict(look=look, trans=transition, captions=bool(caption_style))
         if caption_style:
             self.pro.styles.setCurrentText(caption_style)
-        self.log(f"3 AI mouse: inaayos ang {len(rebuilt)} shots mula sa {plan['asset_count']} assets.")
+        self.log(f"{len(self.layout_tools.rail)} AI mouse: arranging {len(rebuilt)} shots from {plan['asset_count']} assets.")
         self.crew.start(rebuilt, style, build=True)
 
     def set_locked(self, locked):
@@ -2630,7 +2659,7 @@ class Editor(QMainWindow):
         self.select(0) if self.clips else self.refresh()
         style, self.music_style = self.music_style, None
         if style and self.clips:
-            # the cuts are done; the three mice finish with the tools
+            # the cuts are done; the AI mice finish with the tools
             return self.crew.start(self.clips, style, add_undo=False)
         wanted, self.captions_after = self.captions_after, False
         if wanted and self.clips:
@@ -2794,8 +2823,13 @@ class Editor(QMainWindow):
 
 def main():
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    from pathlib import Path
+    from PySide6.QtGui import QIcon
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    app.setWindowIcon(QIcon(str(base / "assets" / "icon.ico")))
     app.setStyle("Fusion")
-    window = Editor()
+    import hulma_home
+    window = hulma_home.Home()
     window.showMaximized()
     sys.exit(app.exec())
 

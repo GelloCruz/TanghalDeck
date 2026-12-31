@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import ast
 import unittest
 from pathlib import Path
@@ -44,7 +45,7 @@ class Batch03RecoveryTests(unittest.TestCase):
         self.assertTrue(channel._stop_event.is_set())
 
     def test_capture_worker_retries_without_switching_selected_device(self):
-        source = (ROOT / "camera_live.py").read_text(encoding="utf-8")
+        source = (ROOT / "TanghalDeck/video/camera_live.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         channel = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Channel")
         run = next(n for n in channel.body if isinstance(n, ast.FunctionDef) and n.name == "run")
@@ -84,7 +85,7 @@ class Batch03RecoveryTests(unittest.TestCase):
         self.assertFalse(channel.ready)
 
     def test_capture_recovery_is_visible_in_camera_status(self):
-        source = (ROOT / "camera_live.py").read_text(encoding="utf-8")
+        source = (ROOT / "TanghalDeck/video/camera_live.py").read_text(encoding="utf-8")
         self.assertIn('"disconnected" in lower', source)
         self.assertIn('"reconnected" in lower', source)
         self.assertIn('f"{source} reconnected ({self.name})."', source)

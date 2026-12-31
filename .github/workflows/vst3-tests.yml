@@ -3,31 +3,32 @@ name: VST3 adapter tests
 on:
   pull_request:
     paths:
-      - "vst_host.py"
-      - "tests/test_vst_host.py"
-      - "tests/test_audio_engine.py"
-      - "asio_capture.py"
-      - "camera_live.py"
+      - "TanghalDeck/audio/**"
+      - "tests/**"
+      - "native_vst3/**"
       - ".github/workflows/vst3-tests.yml"
   push:
     branches:
       - "feature/native-vst3-host"
       - "feature/vst3-plugin-support"
     paths:
-      - "vst_host.py"
-      - "tests/test_vst_host.py"
+      - "TanghalDeck/audio/**"
+      - "tests/**"
+      - "native_vst3/**"
       - ".github/workflows/vst3-tests.yml"
 
 jobs:
   vst3-adapter:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install test dependency
-        run: python -m pip install --upgrade pip numpy
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip numpy pillow
+      - name: Check Python source syntax
+        run: python -m compileall -q TanghalDeck/audio tests
       - name: Run VST3 adapter tests
         run: |
           python -m unittest discover -s tests -p "test_vst_host.py" -v

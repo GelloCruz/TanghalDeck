@@ -1,13 +1,18 @@
 """Built-in presets, styled auto captions and one-click Pro Edit."""
 import os
 import random
-from PySide6.QtWidgets import QComboBox, QLabel
+from PySide6.QtWidgets import QComboBox, QLabel, QMessageBox
 import hulma_agent as agent
 import hulma_hear
 import hulma_more
 import hulma_engine as engine
 import hulma_style
 import hulma_text
+import hulma_aisetup
+import hulma_copystyle
+import hulma_snap
+import hulma_templates
+import hulma_viral
 from hulma_text import T
 
 # more looks: (exposure, contrast, saturation, warmth)
@@ -84,9 +89,16 @@ class Pro:
     def __init__(self, ed):
         self.ed, self.caption_style = ed, "Bold viral"
         ai = ed.auto_button.parentWidget().layout()
-        self.box = QComboBox(); self.box.addItems(list(PRESETS))
+        self.box = QComboBox(); self.box.addItems([*PRESETS, *hulma_templates.TEMPLATES])
+        self.viral = False
+        hulma_aisetup.load()
+        self.snap = hulma_snap.Snap(ed)
         ai.insertWidget(0, self.box)
         ai.insertWidget(1, ed.button("★  Pro Edit (cut, color, captions)", self.run, primary=True, edits=True))
+        ai.insertWidget(2, ed.button("▦  Templates", self.pick_template, edits=True))
+        ai.insertWidget(3, ed.button("🔗  Copy a style (link or file)", lambda *_: hulma_copystyle.ask(ed), edits=True))
+        ai.insertWidget(4, self.snap.button)
+        ai.insertWidget(5, ed.button("⚙  AI Setup (for hooks and badges)", lambda *_: hulma_aisetup.Dialog(ed).exec()))
         page = ed.layout_tools.stack.widget(4).layout()
         styles = QComboBox(); styles.addItems(list(CAPTIONS))
         styles.currentTextChanged.connect(lambda n: setattr(self, "caption_style", n))
@@ -99,8 +111,26 @@ class Pro:
             page.insertWidget(i, w)
         ed.extra.captioned.connect(self.restyle)          # runs after the captions are added
 
+    def pick_template(self):
+        ed = self.ed
+        if ed.agent.queue or ed.busy():
+            return
+        name = hulma_templates.gallery(ed, ed.text_picture)
+        if name:
+            self.box.setCurrentText(name)
+            self.run(name)
+
     def run(self, name=None):
         ed = self.ed
+        if ed.agent.queue or ed.busy():
+            return
+        self.viral, ed.caption_words = False, 4
+        chosen = name or self.box.currentText()
+        if chosen in hulma_templates.TEMPLATES:
+            if hulma_templates.switch(ed, chosen):          # already heard: only the style changes
+                return
+            ed.template = chosen
+            return self.run_viral()
         if not ed.clips:
             return ed.log("Import a video first.")
         if ed.agent.queue or ed.busy():
@@ -111,10 +141,28 @@ class Pro:
         trans = self.fresh("trans", [trans, "fade", "zoomin", "slideleft", "wipeleft", "circleclose"])
         self.styles.setCurrentText(caption)
         steps = [] if aspect is None else [{"do": "vertical" if aspect else "landscape"}]
-        # the look, transitions and captions are clicked by the three AI mice during the edit
+        # the look, transitions and captions are clicked by the AI mice during the edit
         ed.crew.extras = dict(look=look, trans=trans, captions=True)
         steps += [{"do": "edit", "value": style}, {"do": "hook"}]
         ed.agent.start("pro", steps, "")
+
+    def run_viral(self):
+        """Cuts the main track in its own order, so what you say is never rearranged."""
+        ed = self.ed
+        if not ed.clips:                                  # videos waiting in Media: put them on the timeline
+            found = [getattr(ed.library.item(i), "media", None) for i in range(ed.library.count())]
+            videos = [m for m in found if m and m.get("audio") and not m.get("source")]
+            if not videos:
+                return QMessageBox.information(ed, ed.template, "Import a video with speech first.")
+            ed.remember()
+            ed.clips[:] = [engine.new_clip(m) for m in videos]
+            ed.select(0)
+        self.viral = True
+        ed.caption_words = 1
+        ed.aspect.setCurrentIndex(1)                      # 9:16
+        ed.crew.extras = dict(captions=True)
+        ed.music_style = hulma_viral.NAME
+        ed.run_plan(engine.plan_auto_edit(ed.clips, hulma_viral.NAME))
 
     def fresh(self, kind, choices):
         """Never the same choice twice in a row."""
@@ -174,8 +222,17 @@ class Pro:
 
     def restyle(self, found, error):
         ed = self.ed
+        viral, self.viral = self.viral, False
+        ed.caption_words = 4
         if error or not found:
             return
+        if viral:
+            style = hulma_text.values(hulma_viral.WORD, *ed.canvas)
+            del style["text"]
+            for layer in ed.layers:
+                if layer.get("auto"):
+                    layer.update(style)
+            return hulma_viral.finish(ed)
         style = hulma_text.values(CAPTIONS[self.caption_style], *ed.canvas)   # places the words correctly
         del style["text"]
         ed.layers[:] = [new for l in ed.layers for new in

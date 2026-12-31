@@ -1,4 +1,5 @@
 """An unplugged mixer must not stay listed or keep a dead PortAudio strip."""
+import _paths  # noqa: F401
 import os
 import unittest
 from unittest.mock import MagicMock, patch

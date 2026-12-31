@@ -10,6 +10,7 @@ PySide6
 cyndilib==0.1.4
 sounddevice>=0.5.1
 faster-whisper
+yt-dlp
 edge-tts
 pyttsx3
 opencv-python-headless

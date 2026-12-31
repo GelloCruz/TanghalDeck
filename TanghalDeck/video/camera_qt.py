@@ -1,4 +1,5 @@
 """Camera & Live window (Qt): GPU preview, screen overlay, lyrics, audio, recording and Facebook Live."""
+import _paths  # noqa: F401
 import collections, hashlib, json, socket, subprocess, sys, threading, time
 import safe_store
 from string import Template
@@ -28,7 +29,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsRectItem, QSpinBox, QGraphicsScene, QGraphicsView,
                                QHBoxLayout, QLabel, QVBoxLayout, QWidget, QCheckBox, QGraphicsPathItem,
                                QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QSlider, QDialog, QFormLayout, QFrame, QMainWindow,
-                               QDockWidget, QColorDialog, QGridLayout, QToolButton, QScrollArea, QMenu, QListWidgetItem, QSizePolicy)
+                               QDockWidget, QColorDialog, QGridLayout, QToolButton, QScrollArea, QMenu, QListWidgetItem, QSizePolicy, QLayout)
 
 ASPECTS = {"16:9": (1280, 720), "4:3": (960, 720), "1:1": (720, 720), "9:16": (405, 720)}
 HANDLE = 28
@@ -460,7 +461,10 @@ class Meter(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        top, height = 16, self.height() - 22
+        scale = max(1.0, min(self.width() / 44, self.height() / 140))     # bigger panel, bigger meter
+        p.translate(max(0.0, (self.width() - 44 * scale) / 2), 0)     # centered in a wide panel
+        p.scale(scale, scale)
+        top, height = 16, self.height() / scale - 22
         y = lambda db: top + height * -max(-60, min(0, db)) / 60
         count = max(10, int(height // 5))                  # one LED every 5 px or so
         step, size = 60 / count, height / count
@@ -483,6 +487,126 @@ class Meter(QWidget):
         p.setPen(QColor(C["MUTED"]))
         for db in range(0, -61, -6 if height >= 110 else -12 if height >= 60 else -30):
             p.drawText(QPointF(23, y(db) + 3), str(db))
+
+
+class MirrorMeter(Meter):
+    """A resizable copy of a mixer meter, shown in the Volume Meters panel."""
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.setFixedWidth(44)                      # same slim size in any panel size
+        self.setMaximumHeight(240)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+
+    def follow(self):
+        self.color = self.source.color
+        self.set_levels(self.source.levels)
+
+    def set_color(self, color):                    # one color for both, saved by the mixer meter
+        self.source.set_color(color)
+        self.follow()
+
+
+class FlowLayout(QLayout):
+    """A row that wraps to the next line when the window is narrow, so no text is ever cut."""
+
+    def __init__(self, gap=6):
+        super().__init__()
+        self.items = []
+        self.setSpacing(gap)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, i):
+        return self.items[i] if 0 <= i < len(self.items) else None
+
+    def takeAt(self, i):
+        return self.items.pop(i) if 0 <= i < len(self.items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.arrange(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.arrange(rect, True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self.items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def arrange(self, rect, move):
+        m = self.contentsMargins()
+        area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        lines, line, x = [], [], 0
+        for item in self.items:
+            if item.isEmpty():                      # hidden
+                continue
+            size = item.sizeHint().expandedTo(item.minimumSize()).boundedTo(item.maximumSize())
+            size.setWidth(min(size.width(), max(1, area.width())))
+            if line and x + size.width() > area.width():
+                lines.append(line)
+                line, x = [], 0
+            line.append((item, x, size))
+            x += size.width() + self.spacing()
+        if line:
+            lines.append(line)
+        y = area.y()
+        for line in lines:
+            tall = max(size.height() for _, _, size in line)
+            if move:
+                for item, x, size in line:
+                    item.setGeometry(QRect(area.x() + x, y + (tall - size.height()) // 2,
+                                           size.width(), size.height()))
+            y += tall + self.spacing()
+        return y - (self.spacing() if lines else 0) - rect.y() + m.bottom()
+
+
+def flowed(row, flow=None):
+    """Moves the widgets of an ordinary row into a wrapping one (spacers and dividers are dropped)."""
+    flow = flow or FlowLayout()
+    while row.count():
+        widget = row.takeAt(0).widget()
+        if widget and not (isinstance(widget, QFrame) and widget.frameShape() == QFrame.VLine):
+            flow.addWidget(widget)
+    return flow
+
+
+class MirrorFader(QSlider):
+    """A copy of a mixer fader. Moving either one moves the other."""
+
+    def __init__(self, source):
+        super().__init__(Qt.Vertical)
+        self.source = source
+        self.setRange(source.minimum(), source.maximum())
+        self.setValue(source.value())
+        self.setMaximumHeight(240)
+        self.setFixedWidth(24)
+        self.setToolTip("Volume (same as the Audio Mixer). Double-click for 0 dB.")
+        self.setStyleSheet(themed(
+            "QSlider::groove:vertical { width:4px; background:$INPUT; border-radius:2px; }"
+            "QSlider::handle:vertical { background:#c3c8d0; height:22px; margin:0 -8px;"
+            " border:1px solid #0c0d10; border-radius:3px; }"))
+        self.valueChanged.connect(source.setValue)
+        source.valueChanged.connect(self.setValue)
+
+    def mouseDoubleClickEvent(self, event):
+        self.setValue(0)
 
 
 class FaderReset(QObject):
@@ -659,12 +783,14 @@ class LoudChannel(cl.Channel):
 
 
 # Replaced by the app's active theme in main(); these are the Dark values.
-C = dict(BG="#1c1d21", CARD="#272a31", FG="#e6e7ea", MUTED="#b0b5c0", ACCENT="#3864c8", ACCENT_TXT="#8fb0ff",
-         BTN="#3b3f4a", BTN_HOVER="#4a4f5c", INPUT="#191a1e", BORDER="#40444f", ON_ACCENT="#ffffff", PANEL="#20222a")
+C = dict(BG="#090D16", CARD="#151D2B", FG="#E8EDF5", MUTED="#A3AFC2", ACCENT="#1273B8", ACCENT_TXT="#DDAA36",
+         BTN="#202B3C", BTN_HOVER="#2B3A52", INPUT="#0D131F", BORDER="#2A374C", ON_ACCENT="#ffffff", PANEL="#151D2B")
 
 
 def themed(text):
-    return Template(text).substitute(C)
+    light = QColor(C["BG"]).lightness() > 128
+    on = dict(ON=C["ACCENT"], ON_TEXT=C["ON_ACCENT"]) if light else dict(ON="#22a55a", ON_TEXT="#ffffff")
+    return Template(text).substitute(C, **on)
 
 
 STRIP_STYLE = """
@@ -674,7 +800,7 @@ QFrame#strip QLabel#global { background: $ACCENT; color: $ON_ACCENT; font-weight
 QFrame#strip QComboBox, QFrame#strip QSpinBox { background: $INPUT; color: $FG; border: 1px solid $BORDER; border-radius: 2px; padding: 2px; }
 QFrame#strip QPushButton { background: $BTN; color: $FG; border: 1px solid $BORDER; border-radius: 2px; padding: 4px 2px; font-weight: bold; }
 QFrame#strip QPushButton#mute:checked { background: #d94848; color: white; }
-QFrame#strip QPushButton#lowcut:checked { background: $ACCENT; color: $ON_ACCENT; }
+QFrame#strip QPushButton#lowcut:checked { background: $ON; color: $ON_TEXT; }
 QFrame#strip QPushButton#solo:checked { background: #e8b92e; color: #15171b; }
 QFrame#strip QSlider::groove:vertical { width: 4px; background: $INPUT; border-radius: 2px; }
 QFrame#strip QSlider::handle:vertical { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f2f4f7, stop:0.45 #b9bfc9, stop:0.5 #22252a, stop:0.55 #b9bfc9, stop:1 #7d848f); height: 34px; margin: 0 -10px; border: 1px solid #0c0d10; border-radius: 3px; }
@@ -687,13 +813,16 @@ QWidget { font-family: "Segoe UI"; }
 Studio { background: $BG; }
 QMainWindow { background: $BG; }
 QMainWindow::separator { background: $BG; width: 6px; height: 6px; }
-QDockWidget { color: $FG; font-weight: 600; }
+QDockWidget { color: $ACCENT_TXT; font-weight: 600; }
 QDockWidget::title { background: $PANEL; padding: 8px 10px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
 QDockWidget QScrollArea, QDockWidget QScrollArea > QWidget > QWidget { background: $CARD; }
-QPushButton, QToolButton { background: $BTN; border: 1px solid $BORDER; border-radius: 6px; padding: 6px 12px; }
-QPushButton:hover, QToolButton:hover { border-color: $ACCENT; }
-QToolButton:checked { background: $ACCENT; color: $ON_ACCENT; }
-QComboBox, QLineEdit, QSpinBox, QListWidget { background: $INPUT; border: 1px solid $BORDER; border-radius: 6px; padding: 5px; }
+QPushButton, QToolButton { background: $BTN; border: 1px solid $BORDER; border-radius: 8px; padding: 6px 12px; }
+QPushButton:hover, QToolButton:hover { background: $BTN_HOVER; border-color: $ACCENT; }
+QPushButton:pressed, QToolButton:pressed { background: $INPUT; }
+QPushButton:disabled, QToolButton:disabled { color: #66728A; background: $CARD; border-color: $BORDER; }
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border-color: #168BDB; }
+QPushButton:checked, QToolButton:checked { background: $ON; color: $ON_TEXT; }
+QComboBox, QLineEdit, QSpinBox, QListWidget { background: $INPUT; border: 1px solid $BORDER; border-radius: 8px; padding: 5px; }
 """
 
 
@@ -1467,12 +1596,16 @@ class Studio(Window):
         bar, row = outer.takeAt(0).layout(), outer.takeAt(0).layout()
         host = self.host = QMainWindow()
         host.setWindowFlags(Qt.Widget)
-        self.view.setStyleSheet("QGraphicsView { border: 2px solid #e5484d; border-radius: 4px; }")
+        self.view.setStyleSheet("QGraphicsView { border: 1px solid %s; border-radius: 8px; }" % C["BORDER"])
         self.view.setMinimumSize(420, 260)
         host.setCentralWidget(self.view)
+        # no tabs: a panel dropped on another goes beside it, never behind it
+        host.setDockOptions(QMainWindow.AnimatedDocks | QMainWindow.AllowNestedDocks)
         def dock(name, area):
             d = QDockWidget(name, host)
             d.setObjectName(name)
+            # not floatable: a floating panel covers the others
+            d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
             body, scroll = QWidget(), QScrollArea()
             layout = QVBoxLayout(body)
             layout.setContentsMargins(4, 4, 4, 4)
@@ -1487,8 +1620,7 @@ class Studio(Window):
         controls, controls_in = dock("Controls", Qt.BottomDockWidgetArea)
         lyrics, lyrics_in = dock("Lyrics", Qt.BottomDockWidgetArea)
         mixer, mixer_in = dock("Audio Mixer", Qt.BottomDockWidgetArea)
-        host.tabifyDockWidget(controls, lyrics)        # drag a tab out to separate them
-        controls.raise_()
+        host.splitDockWidget(controls, lyrics, Qt.Horizontal)   # side by side, both always visible
         self.docks = [mixer, sources, controls, lyrics, screens]
         # Keep the old dock slot for saved-layout compatibility, but move the
         # actual console into its own workstation window.
@@ -1662,10 +1794,15 @@ class Studio(Window):
             self.mixer.mute_all = on
             self.paint_mutes()
         mute_all.toggled.connect(set_mute_all)
+        self.mute_all_button = mute_all
         mixer_header_layout.addWidget(mute_all)
         hotkey = QShortcut(QKeySequence("Ctrl+M"), self.mixer_window, activated=mute_all.toggle)
         hotkey.setContext(Qt.ApplicationShortcut)
         mixer_view.install(self, mixer_header_layout, console)
+        wrapping = flowed(mixer_header_layout)
+        QWidget().setLayout(mixer_header_layout)        # lets go of the old single row
+        wrapping.setContentsMargins(12, 8, 12, 8)
+        mixer_header.setLayout(wrapping)
         options.addWidget(processing_button)
         self.add_input_device = QComboBox()
         self.add_input_device.setMinimumContentsLength(18)
@@ -1732,10 +1869,8 @@ class Studio(Window):
         options2.addSpacing(16)
         options2.addWidget(QLabel("PC", styleSheet="font-weight:bold;color:#2dd4bf"))
         options2.addWidget(pc)
-        options.addStretch()
-        options2.addStretch()
-        utility_layout.addLayout(options)
-        utility_layout.addLayout(options2)
+        utility_layout.addLayout(flowed(options))
+        utility_layout.addLayout(flowed(options2))
 
         def move(item, target):
             if item.widget():
@@ -1757,16 +1892,29 @@ class Studio(Window):
         bar.deleteLater()
         row.deleteLater()
 
+        meter_dock, meter_in = dock("Volume Meters", Qt.RightDockWidgetArea)
+        meter_dock.setMinimumWidth(110)
+        meter_dock.hide()                           # shown only when ticked in Customize window
+        self.meter_dock = meter_dock                # kept out of self.docks, which is used by position
+        self.meter_row = QHBoxLayout()
+        self.meter_row.setSpacing(6)
+        meter_in.addLayout(self.meter_row, 1)
+        self.mirrors, self.mirror_sources = [], []
+        def widen(on):                              # start wide enough for three meters
+            if on and meter_dock.width() < 260:
+                QTimer.singleShot(0, lambda: host.resizeDocks([meter_dock], [260], Qt.Horizontal))
+        meter_dock.toggleViewAction().triggered.connect(widen)
+
         panels = QPushButton("Customize window")
         menu = QMenu(panels)
-        for d in self.docks[1:]:
+        for d in self.docks[1:] + [meter_dock]:
             menu.addAction(d.toggleViewAction())
         menu.addSeparator()
         lock = menu.addAction("Lock panels")
         lock.setCheckable(True)
         def set_lock(on):
-            free = QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetFloatable
-            for d in self.docks[1:]:
+            free = QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
+            for d in self.docks[1:] + [self.meter_dock]:
                 d.setFeatures(QDockWidget.NoDockWidgetFeatures if on else free)
             self.store.setValue("locked", int(on))
         lock.toggled.connect(set_lock)
@@ -1778,14 +1926,15 @@ class Studio(Window):
         open_mixer = QPushButton("🎚  Mixer")
         open_mixer.setToolTip("Open the separate audio mixer workstation")
         open_mixer.setCursor(Qt.PointingHandCursor)
-        open_mixer.setStyleSheet("QPushButton{background:#315fbd;color:white;border:0;border-radius:5px;padding:7px 16px;font-weight:600}QPushButton:hover{background:#3d70d4}")
+        open_mixer.setStyleSheet(themed("QPushButton{background:$BTN;color:$FG;border:1px solid $BORDER;border-radius:5px;"
+                                        "padding:7px 16px;font-weight:600}QPushButton:hover{background:$BTN_HOVER}"))
         def show_mixer():
             self.mixer_window.show()
             self.mixer_window.raise_()
             self.mixer_window.activateWindow()
         open_mixer.clicked.connect(show_mixer)
         self.open_mixer_button = open_mixer
-        self.live_studio = live_studio.Controller(self)
+        self.live_studio = live_studio.Controller(self, C)
         camera_bridge.attach(self)
         open_studio = QPushButton("🎬  Live Studio")
         open_studio.setToolTip("Preview and Program, camera switching, picture-in-picture, lower thirds, transitions")
@@ -1803,8 +1952,8 @@ class Studio(Window):
         self.make_responsive()
         self.default_sizes()
         self.default_state = host.saveState()
-        if self.store.contains("docks_v2"):
-            host.restoreState(self.store.value("docks_v2"))
+        if self.store.contains("docks_v3"):
+            host.restoreState(self.store.value("docks_v3"))
         mixer.hide()  # older saved layouts may have shown the former embedded mixer dock
         lock.setChecked(bool(int(self.store.value("locked", 0))))
         if self.store.contains("mixer_geometry"):
@@ -1835,8 +1984,18 @@ class Studio(Window):
                 button.setMinimumWidth(0)
                 button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         screens.widget().installEventFilter(self)
+        # A panel body is never wider than what is visible, so the dropdown arrows stay on screen.
+        self.fitted = {}
+        for d in (sources, controls, lyrics):
+            viewport = d.widget().viewport()
+            self.fitted[viewport] = d.widget().widget()
+            viewport.installEventFilter(self)
 
     def eventFilter(self, watched, event):
+        body = getattr(self, "fitted", {}).get(watched)
+        if body is not None and event.type() in (QEvent.Resize, QEvent.Show):
+            body.setMaximumWidth(watched.width())
+            body.resize(watched.width(), body.height())
         if event.type() == QEvent.Resize and watched is self.docks[4].widget():
             self.arrange_cards()                        # right away, while the bar is being dragged
         return super().eventFilter(watched, event)
@@ -3134,6 +3293,58 @@ class Studio(Window):
             return "Mic/Aux is muted or turned all the way down."
         return "Check the mic, mixer volume and cable."
 
+    def update_meter_dock(self):
+        if self.meter_dock.isHidden():
+            return
+        labels = self.cfg.get("labels", {})
+        defaults = {"spk": "Desktop Audio", "mic": "Mic/Aux"}
+        found = [(labels.get(kind, defaults[kind]), meter) for kind, meter in self.meters]
+        found += [(labels.get(item["name"], item["short"]), item["meter"])
+                  for item in self.dynamic_audio_strips.values() if not item["panel"].isHidden()]
+        found.append(("MASTER", self.master))
+        controls = [(fader, mute) for fader, mute, _boost in (self.faders[kind] for kind, _ in self.meters)]
+        controls += [(item["fader"], item["mute"]) for item in self.dynamic_audio_strips.values()
+                     if not item["panel"].isHidden()]
+        controls.append((self.master_fader, self.mute_all_button))      # MASTER's M is "Mute all"
+        sources = [meter for _name, meter in found]
+        if sources != self.mirror_sources:          # an input was added or removed
+            while self.meter_row.count():
+                old = self.meter_row.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
+            self.mirrors, self.mirror_sources = [], sources
+            for (_name, source), (fader, mute) in zip(found, controls):
+                box = QWidget()
+                column = QVBoxLayout(box)
+                column.setContentsMargins(0, 0, 0, 0)
+                title, meter = QLabel(alignment=Qt.AlignCenter), MirrorMeter(source)
+                title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)     # long names never widen it
+                title.setWordWrap(True)
+                title.setFixedHeight(2 * title.fontMetrics().lineSpacing() + 4)
+                column.addWidget(title)
+                level = QHBoxLayout()
+                level.setSpacing(4)
+                level.addStretch()
+                level.addWidget(MirrorFader(fader))
+                level.addWidget(meter)
+                level.addStretch()
+                column.addLayout(level, 100)
+                button = QPushButton("M", checkable=True)
+                button.setToolTip("Mute (same as the Audio Mixer)")
+                button.setStyleSheet("QPushButton{padding:4px 0} QPushButton:checked{background:#d94848;color:white}")
+                button.setChecked(mute.isChecked())
+                button.toggled.connect(mute.setChecked)
+                mute.toggled.connect(button.setChecked)
+                column.addWidget(button)
+                box.setMinimumWidth(76)
+                column.addStretch(1)                    # spare height stays below the meter
+                self.meter_row.addWidget(box, 1)
+                self.mirrors.append((title, meter))
+        for (name, _source), (title, meter) in zip(found, self.mirrors):
+            title.setText(name)
+            title.setToolTip(name)
+            meter.follow()
+
     def tick(self):
         for kind, meter in self.meters:
             channel = self.mixer.channels.get(kind)
@@ -3142,6 +3353,7 @@ class Studio(Window):
                 channel.levels = [max(-60, v - 4) for v in channel.levels]
         self.master.set_levels(self.mixer.levels)
         self.update_universal_audio_strips()
+        self.update_meter_dock()
         self.update_extras()
         self.reconnect_sound()
         self.warn_disconnected()
@@ -3215,7 +3427,7 @@ class Studio(Window):
         if self.live_studio:
             self.live_studio.save()
             self.live_studio.shutdown()
-        self.store.setValue("docks_v2", self.host.saveState())
+        self.store.setValue("docks_v3", self.host.saveState())
         if hasattr(self, "mixer_window"):
             self.store.setValue("mixer_geometry", self.mixer_window.saveGeometry())
         if self.overlay.full:                       # keep the small position for next time
@@ -3283,10 +3495,23 @@ def encoder(cfg, size, port, record, url, record_port=None):
     cmd += ["-ar", cfg["rate"], "-ac", "1" if cfg["channels"] == "Mono" else "2"]
     muxer = cl.recording_format(cfg)[1]
     if record and url:
-        safe = lambda text: "".join("\\" + ch if ch in "[]|'" else ch for ch in text)
-        live_pick, record_pick = ("select=\\'v,a:0\\':", "select=\\'v,a:1\\':") if split else ("", "")
-        return cmd + ["-f", "tee", f"[{record_pick}f={muxer}]{safe(Path(record).as_posix())}|"
-                                   f"[{live_pick}f=flv]{safe(url)}"]
+        # FFmpeg's tee muxer treats backslashes as escape characters.
+        # Normalize local Windows paths before passing them to FFmpeg.
+        def tee_target(value):
+            value = str(value)
+            if "://" not in value:
+                value = value.replace("\\", "/")
+            return "".join("\\" + ch if ch in "[]|'" else ch for ch in value)
+
+        live_pick, record_pick = (
+            ("select=\\'v,a:0\\':", "select=\\'v,a:1\\':")
+            if split else ("", "")
+        )
+        return cmd + [
+            "-f", "tee",
+            f"[{record_pick}f={muxer}]{tee_target(record)}|"
+            f"[{live_pick}f=flv]{tee_target(url)}"
+        ]
     return cmd + (["-f", muxer, str(record)] if record else ["-f", "flv", url])
 
 
@@ -3309,10 +3534,14 @@ def dark(app):
 def main(data_dir=None, grab=None, colors=None):
     C.update(colors or {})
     app = QApplication(sys.argv[:1])
+    from pathlib import Path
+    from PySide6.QtGui import QIcon
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(_paths.ROOT)
+    app.setWindowIcon(QIcon(str(base / "assets" / "icon.ico")))
     dark(app)
     import window_buttons
     window_buttons.install(app)
-    window = Studio(Path(data_dir or Path(__file__).parent), grab)
+    window = Studio(Path(data_dir or _paths.DATA), grab)
     window.showMaximized()
     sys.exit(app.exec())
 

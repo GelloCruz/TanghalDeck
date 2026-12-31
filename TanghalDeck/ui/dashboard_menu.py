@@ -41,6 +41,8 @@ def install(app, ui):
 
     def file_menu(m):
         m.add_command(label="Settings…", command=app.open_settings)
+        m.add_command(label="System & Device Center…",
+                      command=app.open_system_center)
         m.add_command(label="Performance (PC specs)…", command=app.open_performance)
         m.add_command(label="Customize dashboard…", command=app.open_customize)
         m.add_separator()
@@ -54,6 +56,7 @@ def install(app, ui):
         full = bool(int(root.attributes("-fullscreen")))
         check(m, "Full screen", full, lambda: root.attributes("-fullscreen", not full), accelerator="F11")
         m.add_separator()
+        m.add_command(label="Content Workspace", command=lambda: ui.workspace.open_workspace(app))
         m.add_command(label="Camera & Live", command=lambda: ui.open_camera(app))
 
     def screen_menu(mon):
@@ -64,7 +67,7 @@ def install(app, ui):
             m.add_command(label="Media…", command=lambda: app.show_media(mon))
             m.add_command(label="Media Library…", command=lambda: app.open_media_library(mon))
             m.add_command(label="Lyrics…", command=lambda: app.open_lyrics_library(mon))
-            m.add_command(label="Bible…", command=lambda: ui.scripture.Library(app, mon))
+            m.add_command(label="Bible…", command=lambda: ui.workspace.open_bible(app, mon))
 
             def copies(c):
                 for other in app.mons:

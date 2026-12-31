@@ -3,6 +3,7 @@
 The web server runs on its own threads. Anything that touches the songs is handed to the Tk
 thread through a queue, because Tkinter must only be used from there.
 """
+import _paths  # noqa: F401
 import base64
 import io
 import ipaddress
@@ -453,7 +454,7 @@ def bible_catalog(app):
     ui = __import__(type(app).__module__, fromlist=["DATA_DIR"])
     result = {}
     user_dir = ui.DATA_DIR / "my_bibles"
-    for folder in (Path(__file__).parent / "bibles", user_dir):
+    for folder in (Path(_paths.ROOT) / "bibles", user_dir):
         if folder.exists():
             for path in sorted(folder.glob("*.json")):
                 try:
@@ -816,6 +817,9 @@ class RemoteAccess:
             def handle_request(self, work):
                 ip = self.client_address[0]
                 try:
+                    if self.server is not remote.server:       # turned off: an open connection gets nothing more
+                        self.close_connection = True
+                        return self.reply(503, {"error": "Remote access is turned off."})
                     if not allowed_client(ip):
                         remote.security.audit("network_denied", ip)
                         self.close_connection = True

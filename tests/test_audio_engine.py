@@ -1,4 +1,5 @@
 """Audio engine queue policy tests; no physical audio device is required."""
+import _paths  # noqa: F401
 import queue
 import unittest
 

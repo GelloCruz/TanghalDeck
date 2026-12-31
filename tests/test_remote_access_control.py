@@ -1,7 +1,10 @@
 """Access control for remote access: PINs, permissions, lockout, sessions and the activity log."""
+import _paths  # noqa: F401
+import http.client
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 import remote_access
@@ -132,3 +135,44 @@ class BibleSearchTests(unittest.TestCase):
         app = type("App", (), {})()
         sys.modules[type(app).__module__].DATA_DIR = Path("no-such-folder")
         self.assertTrue(remote_access.bible_search(app, "John 3:16")["results"])
+
+
+class ServerStopTests(unittest.TestCase):
+   
+    def test_open_connection_is_refused_after_remote_access_is_turned_off(self):
+        app = SimpleNamespace(root=SimpleNamespace(after=lambda *a: None))
+
+        with TemporaryDirectory() as folder:
+            remote = remote_access.RemoteAccess(app, Path(folder))
+            link = None
+
+            try:
+                self.assertTrue(remote.start(), remote.error)
+
+                link = http.client.HTTPConnection(
+                    "127.0.0.1", remote_access.PORT, timeout=5
+                )
+
+                link.request("GET", "/icon.png")
+                first = link.getresponse()
+                first.read()
+
+                remote.stop()
+
+                link.request("GET", "/icon.png")
+                second = link.getresponse()
+                second.read()
+
+                self.assertEqual(
+                    (first.status, second.status), (200, 503)
+                )
+
+            finally:
+                if link is not None:
+                    link.close()
+
+                remote.stop()
+                remote.security.close()
+
+
+

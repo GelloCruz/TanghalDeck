@@ -289,7 +289,19 @@ class EventTools:
         for ok, text in rows:
             mark = "✓" if ok else "!"
             self.label(w, f"{mark}   {text}", self.ui.GOOD if ok else self.ui.BAD).pack(fill="x", padx=20, pady=3)
+        def fit(e=None):              # text wraps with the window, which never gets too short for it
+            if e is not None and e.widget is not w:
+                return
+            width = w.winfo_width() if e else 540
+            for child in w.winfo_children():
+                if isinstance(child, tk.Label):
+                    child.configure(wraplength=max(200, width - 48), justify="left")
+            w.update_idletasks()
+            w.minsize(360, min(w.winfo_reqheight(), w.winfo_screenheight() - 100))
         self.app.btn(w, "Close", w.destroy, primary=True).pack(side="bottom", pady=12)
+        fit()
+        w.geometry(f"540x{max(380, min(w.winfo_reqheight(), w.winfo_screenheight() - 100))}")
+        w.bind("<Configure>", fit)
 
     # ---------- pre-event check ----------
     def camera_check(self):
@@ -346,20 +358,24 @@ class EventTools:
         top = tk.Frame(w, bg=ui.BG)
         top.pack(fill="x", padx=16, pady=8)
         self.status = self.label(top, "", ui.MUTED)
-        self.status.pack(side="left")
-        a.btn(top, "Record on / off", self.toggle_record, small=True).pack(side="right")
+        record = a.btn(top, "Record on / off", self.toggle_record, small=True)
+        ui.flow(top, [self.status, record], right=1)
         extra = tk.Frame(w, bg=ui.BG)
         extra.pack(side="bottom", fill="x", padx=16, pady=(0, 12))
         for text, cmd in (("Save as default", self.set_default), ("Restore default", lambda: self.restore("default")),
                           ("Restore last scenes", lambda: self.restore("last"))):
-            a.btn(extra, text, cmd, small=True).pack(side="left", padx=(0, 6))
+            a.btn(extra, text, cmd, small=True)
+        ui.flow(extra, extra.winfo_children())
         foot = tk.Frame(w, bg=ui.BG)
         foot.pack(side="bottom", fill="x", padx=16, pady=12)
         for text, cmd in (("↑", lambda: self.move(-1)), ("↓", lambda: self.move(1)), ("Remove", self.remove),
                           ("Clear all", self.clear), ("Run selected", self.run_selected)):
-            a.btn(foot, text, cmd, small=True).pack(side="left", padx=(0, 6))
-        a.btn(foot, "NEXT  ▶", self.next, big=True, primary=True).pack(side="right")
+            a.btn(foot, text, cmd, small=True)
+        a.btn(foot, "NEXT  ▶", self.next, big=True, primary=True)
+        ui.flow(foot, foot.winfo_children(), right=1)
+        w.minsize(380, 460)
         self.list = self.listbox(w)
+        self.list.configure(height=4)
         self.list.pack(fill="both", expand=True, padx=16)
         self.refresh(len(self.cues) - 1)
         self.list.focus_set()

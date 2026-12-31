@@ -208,6 +208,34 @@ def open_window(app, colors):
     win.title("Performance – Tanghal Deck")
     win.configure(bg=bg)
 
+    # A small window scrolls; Copy report stays at the bottom.
+    footer = tk.Frame(win, bg=bg)
+    footer.pack(side="bottom", fill="x")
+    view = tk.Canvas(win, bg=bg, highlightthickness=0, width=560, height=520)
+    bar = tk.Scrollbar(win, orient="vertical", command=view.yview)
+    view.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    view.pack(side="left", fill="both", expand=True)
+    page = tk.Frame(view, bg=bg)
+    inside = view.create_window(0, 0, window=page, anchor="nw")
+    page.bind("<Configure>", lambda e: view.configure(scrollregion=(0, 0, e.width, e.height)))
+
+    def rewrap(widget, width):
+        for child in widget.winfo_children():
+            if isinstance(child, (tk.Label, tk.Checkbutton, tk.Radiobutton)):
+                child.configure(wraplength=max(120, width - 80), justify="left")
+            rewrap(child, width)
+
+    def resized(e):
+        view.itemconfigure(inside, width=e.width)
+        rewrap(page, e.width)
+    view.bind("<Configure>", resized)
+
+    def wheel(steps):
+        if page.winfo_reqheight() > view.winfo_height():
+            view.yview_scroll(steps, "units")
+    app.wheel_targets[str(win)] = wheel
+
     def text(parent, value="", color=fg, **kw):
         label = tk.Label(parent, text=value, bg=parent["bg"], fg=color, justify="left", anchor="w",
                          wraplength=520, **kw)
@@ -215,7 +243,7 @@ def open_window(app, colors):
         return label
 
     def box():
-        frame = tk.Frame(win, bg=card)
+        frame = tk.Frame(page, bg=card)
         frame.pack(fill="x", padx=12, pady=(12, 0))
         return frame
 
@@ -288,6 +316,6 @@ def open_window(app, colors):
         win.clipboard_clear()
         win.clipboard_append(report())
 
-    app.btn(win, "Copy report", copy, small=True).pack(anchor="e", padx=12, pady=12)
+    app.btn(footer, "Copy report", copy, small=True).pack(anchor="e", padx=12, pady=12)
     advise()
     refresh()

@@ -1,4 +1,5 @@
 """Regression tests for the unified browser/mobile remote workspace."""
+import _paths  # noqa: F401
 import unittest
 from pathlib import Path
 import remote_access

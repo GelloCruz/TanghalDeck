@@ -4,6 +4,7 @@ Tk paints every video picture with the processor (about 34 ms for one full scree
 so a 30 FPS video cannot stay smooth. Here a small separate Qt process plays the video and the words
 on top of the Tk display window. On a test screen it draws off the desktop, or in a window on the laptop when
 "show the smooth view window" is on; the small preview and the live stream copy that window. If it cannot start, the Tk drawing simply carries on."""
+import _paths  # noqa: F401
 import base64
 import json
 import logging
@@ -298,7 +299,7 @@ class Player:
         self.ready, self.error, self.sent = False, "", None
         self.hwnd = 0       # the picture window, for copying a test screen
         self.user_closed = False
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "display_control.py")
+        script = os.path.join(_paths.ROOT, "display_control.py")
         command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, script]
         command += ["--lyrics-gpu", str(mon.left), str(mon.top), str(mon.w), str(mon.h)]
         self.window = view      # False on a test screen: the window stays off the desktop
@@ -322,7 +323,7 @@ class Player:
 
     def fail(self, why):
         self.error, self.ready = why, False
-        logging.getLogger("tanghaldeck").warning("Graphics card video off: %s", why)
+        logging.getLogger("TanghalDeck").warning("Graphics card video off: %s", why)
         performance.state.gpu = f"off ({why}); using the normal drawing"
 
     def _read(self):
@@ -334,7 +335,7 @@ class Player:
                 self.ready = True
                 performance.state.stats = {}
                 performance.state.gpu = self.label
-                logging.getLogger("tanghaldeck").info("Graphics card video %s", self.label)
+                logging.getLogger("TanghalDeck").info("Graphics card video %s", self.label)
             elif word == "fps":
                 performance.state.gpu = f"{self.label}, video at {rest} FPS"
             elif word == "error":

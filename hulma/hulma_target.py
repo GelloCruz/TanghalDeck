@@ -58,8 +58,8 @@ def set_speed(l, speed):
 
 def why_not(item):
     if item is not None and item.get("kind") == "image":
-        return "Video lang ang may ganito; picture ang napili."
-    return "Hindi puwede sa napili."
+        return "Only video has this; a picture is selected."
+    return "Not available for this selection."
 
 
 def focus(ed, item):

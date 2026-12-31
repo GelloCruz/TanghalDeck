@@ -1,3 +1,4 @@
+import _paths  # noqa: F401
 import sys
 from pathlib import Path
 import numpy as np

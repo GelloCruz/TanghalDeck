@@ -5,7 +5,7 @@ import re
 import threading
 import urllib.request
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal, QSettings
 from PySide6.QtWidgets import QMessageBox
 
 import hulma_agent
@@ -52,6 +52,7 @@ auto_edit
 highlights: seconds
 freeze, reverse (clip or video layer); target
 speed_ramp: name (slow, fast), main video clip
+globe: name (a 3D preset such as Globe Ikot, Coin Spin, Flip Pahalang, Card Swing, Floating 3D, Fly In, Vortex Twist), a round part of a picture clip; target
 remove_video_background: name (optional picture in Media), main video clip
 intro, outro: text, theme
 sticker: name (arrow, circle, box, line, heart, star, fire, like, check), color
@@ -85,28 +86,52 @@ Write every text in plain words only: no HTML tags and no Markdown.
 Use only these actions. Put what none of them can do in "cannot"."""
 
 
-def cloud_chat(words, system, past):
-    """Ask the services whose API keys are set (Gemini, Groq, Claude), in that order."""
+CHAT_AIS = ("Gemini", "Groq", "Claude", "Ollama")
+
+
+def chat_order():
+    """The AIs to try for a chat message: the one picked in AI Setup first, the rest as backup."""
+    picked = QSettings("Hulma", "Editor").value("ai/chat", "auto")
+    ready = {service[0] for service in hulma_agent.services()} | {"Ollama"}
+    order = [name for name in CHAT_AIS if name in ready]
+    if picked in order:
+        order.remove(picked)
+        order.insert(0, picked)
+    return order
+
+
+def cloud_chat(words, system, past, name):
+    """Ask one online service (Gemini, Groq or Claude) whose API key is set."""
+    _, variable, url, model = next(s for s in hulma_agent.services() if s[0] == name)
+    key = os.environ[variable]
+    turns = [*past, {"role": "user", "content": words}]
+    headers = {"content-type": "application/json", "user-agent": "Hulma/1.0"}
+    if name == "Claude":
+        body = dict(model=model, max_tokens=2000, system=system, messages=turns)
+        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+    else:
+        body = dict(model=model, messages=[{"role": "system", "content": system}, *turns])
+        headers["authorization"] = f"Bearer {key}"
+    request = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(request, timeout=45) as reply:
+        data = json.load(reply)
+    return ("".join(b.get("text", "") for b in data["content"]) if name == "Claude"
+            else data["choices"][0]["message"]["content"])
+
+
+def chat(words, system, past, order):
+    """(reply, who answered, what failed before that)."""
     failed = []
-    for name, variable, url, model in hulma_agent.services():
-        key = os.environ[variable]
-        turns = [*past, {"role": "user", "content": words}]
-        headers = {"content-type": "application/json", "user-agent": "Hulma/1.0"}
-        if name == "Claude":
-            body = dict(model=model, max_tokens=2000, system=system, messages=turns)
-            headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
-        else:
-            body = dict(model=model, messages=[{"role": "system", "content": system}, *turns])
-            headers["authorization"] = f"Bearer {key}"
+    for name in order:
         try:
-            request = urllib.request.Request(url, json.dumps(body).encode(), headers)
-            with urllib.request.urlopen(request, timeout=45) as reply:
-                data = json.load(reply)
-            return ("".join(b.get("text", "") for b in data["content"]) if name == "Claude"
-                    else data["choices"][0]["message"]["content"])
+            if name == "Ollama":
+                reply, _ = runtime.ollama_chat(words, system, timeout=180, history=past)
+            else:
+                reply = cloud_chat(words, system, past, name)
+            return reply, name, failed
         except Exception as error:
             failed.append(f"{name}: {error}")
-    raise RuntimeError("; ".join(failed) or "walang cloud API key")
+    raise RuntimeError("; ".join(failed))
 
 
 def wants_full_edit(words):
@@ -182,7 +207,7 @@ def caption_sounds(ed):
     """Captions for songs and voice on a timeline that has no video."""
     sounds = [s for s in ed.sounds if s.get("kind") != "sfx"]
     if not sounds:
-        raise ValueError("wala pang video o audio sa timeline. I-drag muna ang mp3 mula sa Media")
+        raise ValueError("there is no video or audio on the timeline yet. Drag the mp3 from Media first")
     ed.autocap.waiting.extend(sounds)
     ed.autocap.next()
 
@@ -197,6 +222,40 @@ def parse(reply):
     data = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
     steps = [s for s in data.get("steps", []) if isinstance(s, dict) and s.get("action")]
     return steps, [str(x) for x in data.get("cannot", [])], str(data.get("reply") or "").strip()
+
+
+def studio_request(ed, words):
+    """Chat requests for copying a style, snap to export and AI setup. True when one was handled."""
+    low = words.lower()
+    import hulma_globe
+    preset = hulma_globe.named(low)
+    if (preset or re.search(r"\bglobe\b|parang (bola|globo)|\b3d\b.*(animat|preset|galaw)|(animat|preset).*\b3d\b", low)
+            ) and not re.search(r"\b(paa?no|how|bakit|why|wag|huwag|don'?t|remove|delete|tanggal\w*|alisin)\b", low):
+        try:
+            number = re.search(r"\bclip ?(\d+)", low)
+            ed.log("Hulma: " + commands.run(ed, dict(action="globe", name=preset,
+                                                     target=f"clip {number[1]}" if number else "selected")))
+        except ValueError as problem:
+            ed.log(f"Hulma: {problem}")
+        return True
+    link = re.search(r"https?://\S+", words)
+    if link and re.search(r"style|estilo|kopya|kopyahin|gaya|copy", low):
+        import hulma_copystyle
+        hulma_copystyle.ask(ed, link.group(0).rstrip(".,)"))
+    elif re.search(r"\b(kopyahin|gayahin|copy)\b.*\b(style|estilo)\b", low):
+        import hulma_copystyle
+        hulma_copystyle.ask(ed)
+    elif re.search(r"snap to export|snap.*export|export.*snap", low):
+        if re.search(r"\b(off|patayin|huwag|stop)\b", low):
+            ed.pro.snap.stop(); ed.log("Snap to export: naka-off.")
+        else:
+            ed.pro.snap.start()
+    elif re.search(r"\bai setup\b|api key", low):
+        import hulma_aisetup
+        hulma_aisetup.Dialog(ed).exec()
+    else:
+        return False
+    return True
 
 
 class Assistant(QObject):
@@ -220,6 +279,8 @@ class Assistant(QObject):
             return
         ed.ask.clear()
         ed.log(f"You: {words}")
+        if studio_request(ed, words):
+            return
         if ed.clips and wants_full_edit(words):
             return self.full_edit(words)
         steps = commands.read(ed, words)          # plain commands run at once, without the AI model
@@ -239,20 +300,20 @@ class Assistant(QObject):
             stop.set()
             self.waiting = False
             ed.log("Cancelled.")
-        ed.tasks.start("chat", "Ollama is thinking", None, cancel)
+        order = chat_order()
+        ed.tasks.start("chat", f"{order[0]} is thinking", None, cancel)
 
         past = self.history[-12:]
         system = SYSTEM + "\nAll filter names: " + ", ".join(hulma_style.LOOKS) + timeline(ed)      # read on the UI thread
 
         def work():
             try:
-                reply, _ = runtime.ollama_chat(words, system, timeout=180, history=past)
+                reply, _, failed = chat(words, system, past, order)
+                if failed:                      # kept out of the conversation; the console shows why
+                    print("Hulma chat used a backup AI:", "; ".join(failed))
                 stop.post(self.answered.emit, words, reply, "")
             except Exception as error:
-                try:                            # a cloud model, only if a key was set for one
-                    stop.post(self.answered.emit, words, cloud_chat(words, system, past), "")
-                except Exception as other:
-                    stop.post(self.answered.emit, words, "", f"{error}; {other}")
+                stop.post(self.answered.emit, words, "", str(error))
         stop.start(work)
 
     def full_edit(self, words):
@@ -263,7 +324,7 @@ class Assistant(QObject):
                 "opening title, and music from the music folder.")
         if QMessageBox.question(ed, "Here is the plan", plan + "\n\nContinue?") != QMessageBox.Yes:
             return ed.log("Cancelled.")
-        ed.log("Hulma: Sige, ine-edit ko na ang video mo. Ctrl+Z kung hindi mo gusto.")
+        ed.log("Hulma: Okay, editing your video now. Press Ctrl+Z if you don't like it.")
         ed.pro.run(preset)
 
     def review(self, words, reply, error):
@@ -278,21 +339,21 @@ class Assistant(QObject):
             else:                       # the model answered in plain text
                 steps, cannot, answer = [], [], reply.strip()
         except (ValueError, AttributeError, TypeError) as problem:
-            return ed.log(f"Hulma: Hindi ko naintindihan at hindi ko nagamit ang Ollama ({problem}). "
-                          "Walang binago. Subukan nang mas diretso, hal. “tanggalin ang captions” o “bawasan ang volume”.")
+            return ed.log(f"Hulma: I didn't understand that or no AI could answer ({problem}). "
+                          "Nothing changed. Try something direct, e.g. “remove captions” or “lower the volume”.")
         self.history = (self.history + [{"role": "user", "content": words},
                                         {"role": "assistant", "content": reply}])[-12:]
         if answer and not steps:          # with steps, only what really happened is reported
             ed.log(f"Hulma: {answer}")
         for item in cannot:
-            ed.log(f"Hulma: Hindi ko pa kaya ito: {item}")
+            ed.log(f"Hulma: I can't do this yet: {item}")
         if not steps:
             if not answer and not cannot:
                 ed.log("Nothing in that request can be done.")
             return
         plan = "\n".join(f"{n}. {commands.describe(step)}" for n, step in enumerate(steps, 1))
         if QMessageBox.question(ed, "Here is the plan", plan + "\n\nContinue?") != QMessageBox.Yes:
-            return ed.log("Cancelled. Walang binago.")
+            return ed.log("Cancelled. Nothing changed.")
         self.start(steps)
 
     def start(self, steps):
@@ -320,14 +381,14 @@ class Assistant(QObject):
             self.ed.log(f"Hulma: ✓ {said}")
         except Exception as error:
             self.failed += 1
-            self.ed.log(f"Hulma: ✗ Hindi nagawa ang {commands.describe(step)}: {error}")
+            self.ed.log(f"Hulma: ✗ Couldn't do {commands.describe(step)}: {error}")
         finally:
             self.running = False
         self.ed.timeline.fit(); self.ed.stage.refresh()
 
     def finish(self):
         if self.failed:
-            self.ed.log(f"{self.done} nagawa, {self.failed} hindi." + (" Ctrl+Z para i-undo." if self.done else ""))
+            self.ed.log(f"{self.done} nagawa, {self.failed} not done." + (" Ctrl+Z to undo." if self.done else ""))
         elif self.done:
             self.ed.log("Done. Ctrl+Z to undo.")
         self.done = self.failed = 0

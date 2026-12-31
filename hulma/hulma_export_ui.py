@@ -1,8 +1,9 @@
 """Export settings dialog and the floating progress card for Hulma."""
 import os, subprocess, sys, time
 from PySide6.QtCore import Qt, QTimer, QUrl, QRectF
-from PySide6.QtGui import QColor, QPainter, QLinearGradient, QDesktopServices
+from PySide6.QtGui import QColor, QPainter, QLinearGradient, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import *
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 
 STYLE = """
 QDialog, QFrame#card { background:#171412; border:1px solid #3a332b; border-radius:16px; }
@@ -82,13 +83,16 @@ class Card(QFrame):
         self.ed, self.out, self.cancel, self.began, self.goal, self.small = ed, out, cancel, time.time(), 0, False
         self.setObjectName("card"); self.setStyleSheet(STYLE); self.setFixedWidth(420)
         box = QVBoxLayout(self); box.setContentsMargins(18, 14, 18, 14); box.setSpacing(8)
+        self.peek, self.seen, self.player = "", 0, None
         top = QHBoxLayout(); box.addLayout(top)
         self.head = label("Exporting…", "head"); top.addWidget(self.head, 1)
         self.fold = button("–", self.toggle); top.addWidget(self.fold)
+        self.screen = QLabel(); self.screen.setAlignment(Qt.AlignCenter); box.addWidget(self.screen); self.screen.hide()
         self.pct = label("0%", "pct"); box.addWidget(self.pct)
         self.bar = Bar(); box.addWidget(self.bar)
         self.info = label(os.path.basename(out), "sub"); self.info.setWordWrap(True); box.addWidget(self.info)
         row = QHBoxLayout(); box.addLayout(row); row.addStretch()
+        self.play = button("▶  Play video", self.toggle_play); row.addWidget(self.play); self.play.hide()
         self.folder = button("Open folder", self.open_folder, True); row.addWidget(self.folder); self.folder.hide()
         self.stop = button("Cancel export", self.ask_cancel); row.addWidget(self.stop)
         self.timer = QTimer(self); self.timer.timeout.connect(self.animate); self.timer.start(30)
@@ -106,6 +110,10 @@ class Card(QFrame):
 
     def toggle(self):
         self.small = not self.small
+        if self.small and self.player:
+            self.player.pause()
+        self.screen.setVisible(not self.small and not self.screen.pixmap().isNull())
+        self.play.setVisible(not self.small and self.player is not None)
         for w in (self.pct, self.info, self.stop):
             w.setVisible(not self.small and (w is not self.stop or self.bar.live))
         self.folder.setVisible(not self.small and not self.bar.live and os.path.isfile(self.out))
@@ -118,13 +126,58 @@ class Card(QFrame):
     def setValue(self, value):
         self.goal = value
 
+    def show_picture(self, image):
+        room = min(320, max(120, self.ed.height() - 330))     # the card must fit a small window
+        first = self.screen.pixmap().isNull()
+        self.screen.setPixmap(QPixmap.fromImage(image.scaled(384, room, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        if first and not self.small:
+            self.screen.show(); self.place()
+
+    def look(self):
+        """The newest frame the renderer has written, if any."""
+        try:
+            changed = os.stat(self.peek).st_mtime_ns
+        except OSError:
+            return
+        if changed != self.seen:
+            image = QImage(self.peek)                  # half-written files load as null: keep the last one
+            if not image.isNull():
+                self.seen = changed
+                self.show_picture(image)
+
+    def load_video(self):
+        """The finished file plays inside the card."""
+        self.player, self.sink = QMediaPlayer(self), QVideoSink(self)
+        self.speaker = QAudioOutput(self)
+        self.player.setVideoSink(self.sink); self.player.setAudioOutput(self.speaker)
+        self.sink.videoFrameChanged.connect(
+            lambda frame: frame.isValid() and not self.small and self.show_picture(frame.toImage()))
+        self.player.playbackStateChanged.connect(
+            lambda state: self.play.setText("❚❚  Pause" if state == QMediaPlayer.PlayingState else "▶  Play video"))
+        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(self.out)))
+        self.player.pause()                            # shows the first frame
+        self.play.show()
+
+    def toggle_play(self):
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        else:
+            self.ed.player.pause()
+            self.player.play()
+
     def animate(self):
+        self.look()
         self.bar.value += (self.goal - self.bar.value) * .08
         self.bar.phase = (self.bar.phase + .02) % 1
         self.bar.update()
-        self.pct.setText(f"{round(self.bar.value)}%")
-        m, s = divmod(int(time.time() - self.began), 60)
-        self.info.setText(f"{os.path.basename(self.out)}  •  {m}:{s:02d} elapsed")
+        self.pct.setText(f"{min(self.bar.value, 99.9):.1f}%")          # decimals: long videos move slowly
+        spent = time.time() - self.began
+        m, s = divmod(int(spent), 60)
+        left = ""
+        if spent > 20 and self.goal >= 2:
+            lm, ls = divmod(int(spent * (100 - self.goal) / self.goal), 60)
+            left = f"  •  about {lm}:{ls:02d} left"
+        self.info.setText(f"{os.path.basename(self.out)}  •  {m}:{s:02d} elapsed{left}")
         if not self.cancel.is_set():
             self.head.setText(f"Exporting… {round(self.bar.value)}%" if self.small else "Exporting…")
 
@@ -143,6 +196,8 @@ class Card(QFrame):
         if self.small:
             self.toggle()
         self.folder.setDefault(ok)
+        if ok and self.out.lower().endswith((".mp4", ".mov")) and os.path.isfile(self.out):
+            self.load_video()
         self.stop.show(); self.folder.setVisible(ok); self.place(); self.raise_()
 
     def open_folder(self):
@@ -153,6 +208,8 @@ class Card(QFrame):
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
 
     def dismiss(self):
+        if self.player:
+            self.player.stop(); self.player.setSource(QUrl())     # lets go of the file
         if self.ed.progress is self:
             self.ed.progress = None
         self.deleteLater()

@@ -17,7 +17,7 @@ import threading
 import traceback
 from typing import Optional
 
-_LOGGER = logging.getLogger("tanghaldeck")
+_LOGGER = logging.getLogger("TanghalDeck")
 _LOGGER.setLevel(logging.INFO)
 _LOGGER.propagate = False
 _ORIGINAL_SYS_EXCEPTHOOK = sys.excepthook

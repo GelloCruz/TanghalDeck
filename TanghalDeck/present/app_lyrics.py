@@ -185,7 +185,8 @@ class LyricsPages:
                     self.lyrics_manager.deiconify(); self.lyrics_manager.lift(); self.refresh_lyrics_list()
                     self.fill_stage_picker(); return
             except tk.TclError: pass
-        win = self.lyrics_manager = tk.Toplevel(self.root)
+        import workspace
+        win = self.lyrics_manager = workspace.host(self, "lyrics", mon)
         win.title(f"Saved Lyrics – {self.display_name(mon)}")
         win.update_idletasks()
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
@@ -197,9 +198,25 @@ class LyricsPages:
         head = tk.Frame(win, bg=CARD); head.pack(fill="x", padx=12, pady=12)
         flow(head, [tk.Label(head, text="SAVED LYRICS", bg=CARD, fg=FG, font=(UI_FONT, 16, "bold")),
                     tk.Label(head, text=f"Presenting to {self.display_name(mon)}", bg=CARD, fg=MUTED),
-                    self.btn(head, "⚡  Performance", self.open_performance, small=True),
-                    self.btn(head, "▦  Customize Layout", self.customize_lyrics_layout, small=True)],
-             right=2, pady=8)
+                    tools := tk.Frame(head, bg=CARD)],
+             right=1, pady=8)
+        tool_buttons = [self.btn(tools, "⚡  Performance", self.open_performance, small=True),
+                        self.btn(tools, "▦  Customize Layout", self.customize_lyrics_layout, small=True)]
+
+        def arrange_tools(e=None):
+            need = sum(b.winfo_reqwidth() + 8 for b in tool_buttons)
+            wide = head.winfo_width() <= 1 or head.winfo_width() >= need + 12
+            if wide != getattr(tools, "_wide", None):
+                tools._wide = wide
+                for b in tool_buttons:
+                    b.pack_forget()
+                    b.pack(side="left" if wide else "top", fill="x", padx=3, pady=2)
+                head.after_idle(head.reflow)
+            if not wide:                       # stacked: use the whole header width
+                for b in tool_buttons:
+                    b.pack_configure(ipadx=max(0, (head.winfo_width() - 24 - b.winfo_reqwidth()) // 2))
+        head.bind("<Configure>", arrange_tools, add="+")
+        arrange_tools()
         body = tk.Frame(win, bg=BG); body.pack(fill="both", expand=True, padx=12, pady=(0,12))
         # The bar between the two panels can be dragged to resize them.
         panes = tk.PanedWindow(body, orient="horizontal", bg=BG, bd=0, sashwidth=8,
@@ -308,7 +325,7 @@ class LyricsPages:
         self.paste_setting_button = self.btn(ctr,"Paste setting",self.paste_song_setting,small=True)
         controls = [
             self.btn(ctr,"Present song",self.present_selected_lyrics,small=True,primary=True),
-            self.btn(ctr,"Background & Effects",self.lyrics_background_settings,small=True),
+            self.btn(ctr,"Background",self.lyrics_background_settings,small=True),
             self.copy_setting_button, self.paste_setting_button]
 
         def arrange_controls(e):
@@ -344,7 +361,13 @@ class LyricsPages:
             if (e.width < 700) != self.lyrics_parts["narrow"]:
                 self.lyrics_parts["narrow"] = e.width < 700
                 self.apply_lyrics_layout()
+            elif self.lyrics_parts["narrow"] and e.height != self.lyrics_parts.get("height"):
+                self.lyrics_parts["height"] = e.height
+                for part in (left, slides):          # give the preview most of a short window
+                    if str(part) in map(str, panes.panes()):
+                        panes.paneconfigure(part, minsize=90, height=max(90, int(e.height * .24)))
         panes.bind("<Configure>", arrange_panes)
+        right.bind("<Configure>", lambda e: self.fit_lyrics_preview_rows(e.height), add="+")
         self.apply_lyrics_layout()
         for key, delta in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
             win.bind(key, lambda e, d=delta: self.lyrics_key(e, d))
@@ -355,7 +378,7 @@ class LyricsPages:
         self.animate_lyrics_manager_preview()
 
     def lyrics_preview_resized(self, event):
-        """While the size keeps changing, only slide the finished picture to the middle. The preview
+        """While the size keeps changing, only stretch the finished picture to the new size. The preview
         is prepared again once, shortly after the dragging stops."""
         cv = self.lyrics_preview
         size = (event.width, event.height)
@@ -365,7 +388,7 @@ class LyricsPages:
         if old is None:
             self.draw_lyrics_manager_preview()
             return
-        cv.move("all", (size[0] - old[0]) / 2, (size[1] - old[1]) / 2)
+        cv.scale("all", 0, 0, size[0] / max(1, old[0]), size[1] / max(1, old[1]))
         if self._preview_settle_job:
             cv.after_cancel(self._preview_settle_job)
         self._preview_settle_job = cv.after(160, self.lyrics_preview_settled)
@@ -374,7 +397,7 @@ class LyricsPages:
         self._preview_settle_job = None
         self._preview_still = None
         if self.lyrics_preview.winfo_exists():
-            self.lyrics_preview.delete("all")      # the moved picture goes back to the corner
+            self.lyrics_preview.delete("all")      # drop the stretched picture
             self.draw_lyrics_manager_preview()
 
     def draw_lyrics_manager_preview(self):
@@ -479,7 +502,14 @@ class LyricsPages:
         page=pages[min(self.lyrics_page,max(0,len(pages)-1))] if pages else ("Select a song or add a new song" if not song else "")
         if not media_drawn:     # over a video the darker box is already part of the picture
             cv.create_rectangle(w*.06,h*.18,w*.94,h*.86,fill="#000000",stipple="gray25",outline="")
-        preview_size=max(20,int(min(w,h)*.075))
+        family=style.get("font","Segoe UI")
+        preview_size=max(8,int(min(h*.10,w*.055)))     # pixels, like a small copy of the screen
+        for _ in range(8):                              # long verses: shrink until all lines fit
+            probe=cv.create_text(0,0,text=page,font=(family,-preview_size,"bold"),width=int(w*.84),
+                                 justify="center",anchor="nw")
+            box=cv.bbox(probe); cv.delete(probe)
+            if not box or box[3]-box[1] <= h*.88 or preview_size <= 6: break
+            preview_size=max(6,min(preview_size-1,int(preview_size*((h*.88)/(box[3]-box[1]))**.5)))
         now = time.monotonic()
         preview_page = getattr(self, "_lyrics_preview_anim_page", None)
         if preview_page != self.lyrics_page:
@@ -507,7 +537,7 @@ class LyricsPages:
             effect_name = out_name
         elif anim:
             progress = min(1.0, max(0.0, (elapsed if not anim.get("old") else elapsed-out_duration) / duration))
-        x, y, size_now = w/2, h*.53, preview_size
+        x, y, size_now = w/2, h*.5, preview_size
         direction = style.get("lyrics_direction", "Left")
         if effect_name in ("Typewriter", "Wipe In", "Wipe Out"):
             showing = showing[:max(0, int(len(showing)*progress))]
@@ -531,7 +561,7 @@ class LyricsPages:
                 color = style.get("text_color", "#ffffff")
         else:
             color = style.get("text_color", "#ffffff")
-        preview_font=(style.get("font","Segoe UI"),max(1,size_now),"bold")
+        preview_font=(family,-max(1,size_now),"bold")
         cv.create_text(x+1,y+1,text=showing,fill="#101522",font=preview_font,width=int(w*.84),justify="center")
         cv.create_text(x,y,text=showing,fill=color,font=preview_font,width=int(w*.84),justify="center")
         if media_drawn and elapsed >= duration + (out_duration if anim and anim.get("old") else 0) \
@@ -1109,9 +1139,8 @@ class LyricsPages:
         bgmedia = tk.StringVar(value=self.lyrics_style.get("bg_media", ""))
         media_row = tk.Frame(content, bg=BG)
         media_row.pack(fill="x", padx=16, pady=(8, 0))
-        tk.Label(media_row, text="Or use your own file (video / GIF)", bg=BG, fg=FG).pack(side="left")
+        tk.Label(media_row, text="Or use your own file (video / GIF)", bg=BG, fg=FG).pack(side="top", anchor="w")
         media_name = tk.Label(media_row, bg=BG, fg=MUTED, anchor="e")
-        media_name.pack(side="left", fill="x", expand=True, padx=6)
 
         def show_media_name(*_args):
             path = bgmedia.get()
@@ -1131,6 +1160,8 @@ class LyricsPages:
 
         self.btn(media_row, "Clear", lambda: bgmedia.set(""), small=True).pack(side="right", padx=(4, 0))
         self.btn(media_row, "Browse…", browse_media, small=True).pack(side="right")
+        media_name.configure(width=1, anchor="w")
+        media_name.pack(side="left", fill="x", expand=True, padx=(0, 6))
         media_hint = tk.Label(content, text="", bg=BG, fg=MUTED, anchor="w", font=(UI_FONT, 8))
         media_hint.pack(fill="x", padx=16)
         bgmedia.trace_add("write", show_media_name)
@@ -1326,13 +1357,22 @@ class LyricsPages:
             enabled = not auto_transition_var.get()
             auto_transition_var.set(enabled)
             self.lyrics_style["auto_transition"] = enabled
-            auto_transition_btn.configure(text=("Auto Transition: ON" if enabled else "Auto Transition"),
-                                          bg=(ACCENT if enabled else BTN), fg=(ON_ACCENT if enabled else FG))
+            auto_transition_btn.configure(text=("Auto Transition: ON" if enabled else "Auto Transition"))
+            paint_auto_transition(enabled)
             self.refresh_lyrics_display()
             self.draw_lyrics_manager_preview()
         auto_transition_btn = self.btn(anim_footer,
             "Auto Transition: ON" if auto_transition_var.get() else "Auto Transition",
-            toggle_auto_transition, small=True, primary=auto_transition_var.get())
+            toggle_auto_transition, small=True)
+
+        def paint_auto_transition(enabled):
+            green = enabled and BG != THEMES["light"]["BG"]
+            bg = ON_GREEN if green else ACCENT if enabled else BTN
+            fg = "#ffffff" if green else ON_ACCENT if enabled else FG
+            hover = bg if enabled else BTN_HOVER
+            auto_transition_btn.configure(bg=bg, fg=fg, activebackground=hover, activeforeground=fg)
+            auto_transition_btn.tones = (bg, hover)
+        paint_auto_transition(auto_transition_var.get())
         auto_transition_btn.pack(side="right", padx=(5, 0))
         self.btn(anim_footer, "Default Settings", reset_anim_defaults, small=True).pack(side="right")
 
@@ -1421,8 +1461,8 @@ class LyricsPages:
                      textvariable=size, width=8).pack(side="left", padx=8)
         row = tk.Frame(content, bg=BG)
         row.pack(fill="x", padx=16, pady=12)
-        tk.Label(row, text="Custom background image", bg=BG, fg=FG).pack(side="left")
-        tk.Label(row, textvariable=img, bg=BG, fg=MUTED, width=24, anchor="e").pack(side="left", padx=4)
+        tk.Label(row, text="Custom background image", bg=BG, fg=FG).pack(side="top", anchor="w")
+        image_name = tk.Label(row, textvariable=img, bg=BG, fg=MUTED, width=1, anchor="e")
 
         def choose():
             path = filedialog.askopenfilename(
@@ -1433,6 +1473,7 @@ class LyricsPages:
                 img.set(path)
 
         self.btn(row, "Browse…", choose, small=True).pack(side="right")
+        image_name.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
         footer = tk.Frame(win, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         footer.pack(side="bottom", fill="x")
@@ -1595,6 +1636,19 @@ class LyricsPages:
         except Exception:
             pass
 
+    def fit_lyrics_preview_rows(self, height):
+        """Stage screen and Previous/Next step aside when there is no room for them and the preview.
+        The arrow keys still change the slide."""
+        p = self.lyrics_parts
+        stage = bool(self.settings.get("lyrics_show_stage")) and height >= 400
+        nav = not self.settings.get("lyrics_show_slides") and height >= 300
+        for part, show, options in ((p["nav"], nav, dict(padx=9, pady=(0, 8))),
+                                    (p["stage"], stage, dict(padx=12, pady=(0, 8)))):
+            if show and not part.winfo_manager():
+                part.pack(fill="x", side="bottom", before=p["controls"], **options)
+            elif not show and part.winfo_manager():
+                part.pack_forget()
+
     def apply_lyrics_layout(self):
         p = self.lyrics_parts
         panes, get = p["panes"], self.settings.get
@@ -1639,6 +1693,9 @@ class LyricsPages:
             p["stage"].pack(fill="x", padx=12, pady=(0, 8), side="bottom", before=p["controls"])
         else:
             p["stage"].pack_forget()
+        p.pop("height", None)
+        if p["preview"].winfo_height() > 1:
+            self.fit_lyrics_preview_rows(p["preview"].winfo_height())
 
     def customize_lyrics_layout(self):
         old = getattr(self, "lyrics_customize", None)

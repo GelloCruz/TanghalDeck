@@ -1,4 +1,5 @@
 """Parameter controls and saved settings, using a fake plugin host."""
+import _paths  # noqa: F401
 import os
 import struct
 import sys

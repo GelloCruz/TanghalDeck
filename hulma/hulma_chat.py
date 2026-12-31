@@ -5,7 +5,7 @@ import time
 import uuid
 
 from PySide6.QtCore import QSettings, QUrl, QEvent, QObject, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, QEasingCurve, Signal
-from PySide6.QtGui import (QGuiApplication, QIcon, QPen, QColor, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut,
+from PySide6.QtGui import (QLinearGradient, QGuiApplication, QIcon, QPen, QColor, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut,
                            QTextDocument, QTextOption, QPalette, QAbstractTextDocumentLayout)
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel, QMenu, QWidget,
                                QListView, QPlainTextEdit, QPushButton, QTextEdit, QStyle, QStyledItemDelegate, QToolButton,
@@ -59,15 +59,39 @@ def mic_icon(color):
     return QIcon(picture)
 
 
+GRADIENT = ("#6366f1", "#8b5cf6")          # your messages and the send button
+QSS_GRADIENT = f"qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {GRADIENT[0]},stop:1 {GRADIENT[1]})"
+
+
+def shade(color, amount):
+    """The colour a step away from the background: lighter on dark themes, darker on light ones."""
+    base = QColor(color)
+    target = 255 if base.lightness() < 128 else 0
+    return QColor(*(round(v + (target - v) * amount) for v in (base.red(), base.green(), base.blue()))).name()
+
+
+def send_icon():
+    picture = QPixmap(64, 64); picture.fill(Qt.transparent)
+    p = QPainter(picture); p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("white"), 7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawLine(32, 52, 32, 14); p.drawLine(16, 30, 32, 14); p.drawLine(48, 30, 32, 14)
+    p.end()
+    return QIcon(picture)
+
+
 class Bubbles(QStyledItemDelegate):
-    """Draws each journal line as a chat bubble with a profile picture."""
-    AVATAR, GAP, PAD = 30, 8, 10
+    """You: gradient bubble on the right. Hulma: soft bubble with a picture. App notices: small centred text."""
+    AVATAR, GAP, PAD = 28, 8, 12
 
     def __init__(self, view, accent, text):
         super().__init__(view)
         self.view, self.accent, self.text = view, QColor(accent), QColor(text)
         # Put hulma_avatar.png / me_avatar.png beside this file to use real pictures.
         self.pictures = {who: QPixmap(os.path.join(HERE, f"{who}_avatar.png")) for who in ("hulma", "me")}
+
+    @staticmethod
+    def notice(index):
+        return not str(index.data() or "").startswith(("You:", "Hulma:", "AI:"))
 
     def parts(self, index):
         words = str(index.data() or "")
@@ -76,20 +100,38 @@ class Bubbles(QStyledItemDelegate):
             if words.startswith(prefix):
                 words = words[len(prefix):].strip()
                 break
+        notice = self.notice(index)
         doc = QTextDocument()
-        doc.setDefaultFont(self.view.font()); doc.setDocumentMargin(0)
+        font = self.view.font()
+        if notice:
+            font.setPixelSize(11)
+        doc.setDefaultFont(font); doc.setDocumentMargin(0)
         wrap = QTextOption(); wrap.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        if notice:
+            wrap.setAlignment(Qt.AlignHCenter)
         doc.setDefaultTextOption(wrap)
         doc.setPlainText(words)
-        widest = max(120, int((self.view.viewport().width() - self.AVATAR - self.GAP) * 0.82)) - 2 * self.PAD
+        room = self.view.viewport().width() - 12
+        widest = max(120, int((room - self.AVATAR - self.GAP) * 0.88)) - 2 * self.PAD
         doc.setTextWidth(widest)
-        doc.setTextWidth(min(widest, int(doc.idealWidth()) + 1))
+        if not notice:
+            doc.setTextWidth(min(widest, int(doc.idealWidth()) + 1))
         return mine, doc
 
     def sizeHint(self, option, index):
         _, doc = self.parts(index)
-        high = int(doc.size().height()) + 2 * self.PAD
-        return QSize(self.view.viewport().width() - 12, max(high, self.AVATAR) + 4)
+        high = int(doc.size().height())
+        high = high + 6 if self.notice(index) else max(high + 2 * self.PAD, self.AVATAR) + 6
+        return QSize(self.view.viewport().width() - 12, high)
+
+    def place_text(self, rect, mine, doc, index):
+        """Top left corner of the words."""
+        wide = int(doc.textWidth())
+        if self.notice(index):
+            return rect.left() + (rect.width() - wide) // 2, rect.top() + 3
+        if mine:
+            return rect.right() - wide - self.PAD, rect.top() + self.PAD
+        return rect.left() + self.AVATAR + self.GAP + self.PAD, rect.top() + self.PAD
 
     # ----- the words sit in a read-only box so they can be highlighted -----
     def createEditor(self, parent, option, index):
@@ -104,50 +146,68 @@ class Bubbles(QStyledItemDelegate):
 
     def setEditorData(self, box, index):
         mine, doc = self.parts(index)
-        color = "#111111" if mine else self.text.name()
-        font = self.view.font()
+        color = "#ffffff" if mine else self.text.name()
+        font = doc.defaultFont()
         size = f"{font.pixelSize()}px" if font.pixelSize() > 0 else f"{font.pointSizeF()}pt"
         box.setStyleSheet(f"QTextEdit{{background:transparent;border:0;padding:0;color:{color};font-size:{size};"
                           "selection-background-color:#2563eb;selection-color:white}")
         box.setFont(font)
         box.setPlainText(doc.toPlainText())
+        if self.notice(index):
+            box.setAlignment(Qt.AlignHCenter)
+
+    def setModelData(self, box, model, index):
+        pass        # read-only: Qt would otherwise save the box as HTML over the message
 
     def updateEditorGeometry(self, box, option, index):
         mine, doc = self.parts(index)
-        r, wide = option.rect, int(doc.textWidth()) + 2 * self.PAD
-        left = r.right() - self.AVATAR - self.GAP - wide if mine else r.left() + self.AVATAR + self.GAP
-        box.setGeometry(left + self.PAD, r.top() + self.PAD, int(doc.textWidth()) + 2, int(doc.size().height()) + 2)
+        x, y = self.place_text(option.rect, mine, doc, index)
+        box.setGeometry(x, y, int(doc.textWidth()) + 2, int(doc.size().height()) + 2)
 
     def paint(self, p, option, index):
         mine, doc = self.parts(index)
-        r, size = option.rect, self.AVATAR
-        wide, high = int(doc.textWidth()) + 2 * self.PAD, int(doc.size().height()) + 2 * self.PAD
-        face = QRect(r.right() - size if mine else r.left(), r.top() + max(high, size) - size, size, size)
-        left = face.left() - self.GAP - wide if mine else face.right() + 1 + self.GAP
-        bubble = QRectF(left, r.top(), wide, high)
-
+        r, notice = option.rect, self.notice(index)
+        x, y = self.place_text(r, mine, doc, index)
         p.save()
         p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setPen(Qt.NoPen)
-        p.setBrush(self.accent if mine else QColor(128, 128, 128, 55))
-        p.drawRoundedRect(bubble, 16, 16)
 
-        picture = self.pictures["me" if mine else "hulma"]
-        circle = QPainterPath(); circle.addEllipse(QRectF(face))
-        if picture.isNull():
-            p.fillPath(circle, QColor("#5b6cff" if mine else "#d9468f"))
-            font = self.view.font(); font.setBold(True); p.setFont(font)
-            p.setPen(Qt.white); p.drawText(face, Qt.AlignCenter, "Ako" if mine else "H")
-        else:
-            p.save(); p.setClipPath(circle)
-            p.drawPixmap(face, picture.scaled(face.size() * 3, Qt.KeepAspectRatioByExpanding,
-                                              Qt.SmoothTransformation))
-            p.restore()
+        if not notice:
+            bubble = QRectF(x - self.PAD, r.top(), int(doc.textWidth()) + 2 * self.PAD,
+                            int(doc.size().height()) + 2 * self.PAD)
+            shape = QPainterPath(); shape.addRoundedRect(bubble, 16, 16)
+            corner = QPainterPath()         # a tighter corner points at whoever is speaking
+            corner.addRoundedRect(QRectF(bubble.right() - 20 if mine else bubble.left(),
+                                         bubble.bottom() - 20, 20, 20), 5, 5)
+            shape = shape.united(corner)
+            if mine:
+                fill = QLinearGradient(bubble.topLeft(), bubble.bottomRight())
+                fill.setColorAt(0, QColor(GRADIENT[0])); fill.setColorAt(1, QColor(GRADIENT[1]))
+                p.setPen(Qt.NoPen); p.setBrush(fill)
+            else:
+                p.setPen(QPen(QColor(128, 128, 128, 50), 1)); p.setBrush(QColor(128, 128, 128, 34))
+            p.drawPath(shape)
+
+        if not notice and not mine:
+            face = QRect(r.left(), int(bubble.bottom()) - self.AVATAR, self.AVATAR, self.AVATAR)
+            circle = QPainterPath(); circle.addEllipse(QRectF(face))
+            picture = self.pictures["hulma"]
+            if picture.isNull():
+                fill = QLinearGradient(face.topLeft(), face.bottomRight())
+                fill.setColorAt(0, QColor("#ec4899")); fill.setColorAt(1, QColor(GRADIENT[1]))
+                p.fillPath(circle, fill)
+                font = self.view.font(); font.setBold(True); p.setFont(font)
+                p.setPen(Qt.white); p.drawText(face, Qt.AlignCenter, "H")
+            else:
+                p.save(); p.setClipPath(circle)
+                p.drawPixmap(face, picture.scaled(face.size() * 3, Qt.KeepAspectRatioByExpanding,
+                                                  Qt.SmoothTransformation))
+                p.restore()
 
         if not (option.state & QStyle.State_Editing) and self.view.itemFromIndex(index) is not self.view.open_item:
             ink = QAbstractTextDocumentLayout.PaintContext()
-            ink.palette.setColor(QPalette.Text, QColor("#111111") if mine else self.text)
-            p.translate(left + self.PAD, r.top() + self.PAD)
+            faded = QColor(self.text); faded.setAlpha(150)
+            ink.palette.setColor(QPalette.Text, faded if notice else QColor("white") if mine else self.text)
+            p.translate(x, y)
             doc.documentLayout().draw(p, ink)
         p.restore()
 
@@ -158,8 +218,8 @@ class ChatInput(QPlainTextEdit):
 
     def __init__(self, line, accent):
         super().__init__()
-        self.setStyleSheet(f"QPlainTextEdit{{border:1px solid {line};border-radius:16px;padding:4px 8px}}"
-                           f"QPlainTextEdit:focus{{border-color:{accent}}}")
+        self.setStyleSheet(f"QPlainTextEdit{{border:1px solid {line};border-radius:17px;padding:6px 12px}}"
+                           f"QPlainTextEdit:focus{{border-color:{GRADIENT[1]}}}")
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.textChanged.connect(self.grow)
@@ -196,13 +256,30 @@ class Chat(QObject):
         super().__init__(ed)
         self.ed, self.accent, self.unread = ed, accent, 0
         self.box = QFrame(ed); self.box.setObjectName("chat"); self.box.hide()
-        self.box.setStyleSheet(f"QFrame#chat{{background:{panel};border:1px solid {accent};border-radius:14px}}"
-                               f"QListWidget{{border:1px solid {line};border-radius:8px}}")
-        column = QVBoxLayout(self.box); column.setContentsMargins(12, 10, 12, 12); column.setSpacing(8)
-        self.head = QWidget(); self.head.setCursor(Qt.OpenHandCursor)
+        raised = shade(panel, 0.06)
+        self.box.setStyleSheet(
+            f"QFrame#chat{{background:{panel};border:1px solid {shade(panel, 0.16)};border-radius:18px}}"
+            "QFrame#chat QLabel{background:transparent;border:0}"
+            "QFrame#chat QWidget#head{background:transparent}"
+            f"QFrame#chat QFrame#rule{{background:{shade(panel, 0.10)};border:0}}"
+            "QFrame#chat QListWidget{background:transparent;border:0;padding:0}"
+            "QFrame#chat QListWidget::item,QFrame#chat QListWidget::item:selected{background:transparent}"
+            f"QFrame#chat QToolButton#pill{{background:{raised};border:1px solid {shade(panel, 0.12)};"
+            "border-radius:13px;padding:0 10px;min-height:26px;font-size:11px}"
+            f"QFrame#chat QToolButton#pill:hover{{border-color:{GRADIENT[1]}}}"
+            f"QFrame#chat QToolButton#pill:checked{{color:{text};border-color:{GRADIENT[0]}}}"
+            f"QFrame#chat QPlainTextEdit{{background:{raised}}}")
+        column = QVBoxLayout(self.box); column.setContentsMargins(14, 12, 14, 14); column.setSpacing(10)
+        self.head = QWidget(); self.head.setObjectName("head"); self.head.setCursor(Qt.OpenHandCursor)
         self.head.setToolTip("Drag to move. Double-click to put it back.")
         head = QHBoxLayout(self.head); head.setContentsMargins(0, 0, 0, 0); column.addWidget(self.head)
-        title = QLabel("⠿  Hulma"); title.setStyleSheet(f"font-weight:700;color:{accent}")
+        logo = QLabel("H"); logo.setFixedSize(34, 34); logo.setAlignment(Qt.AlignCenter)
+        logo.setStyleSheet(f"QLabel{{background:{QSS_GRADIENT};color:white;border-radius:17px;"
+                           "font-weight:700;font-size:15px}")
+        names = QVBoxLayout(); names.setSpacing(0)
+        title = QLabel("Hulma"); title.setStyleSheet("font-weight:700;font-size:14px")
+        subtitle = QLabel("AI video editor"); subtitle.setStyleSheet(f"font-size:10px;color:{accent}")
+        names.addWidget(title); names.addWidget(subtitle)
         close = QToolButton(); close.setText("✕"); close.setToolTip("Close"); close.clicked.connect(self.toggle)
         clear = QToolButton(); clear.setText("Clear")
         clear.setToolTip("Clear the screen. Hulma still remembers the conversation.")
@@ -215,7 +292,10 @@ class Chat(QObject):
         self.sound.setChecked(QSettings("Hulma", "Editor").value("chat/voice", "on") == "on")
         self.sound.setText("Voice on" if self.sound.isChecked() else "Voice off")
         self.sound.toggled.connect(self.set_sound)
-        head.addWidget(title); head.addStretch(); head.addWidget(self.sound); head.addWidget(clear); head.addWidget(close)
+        for button in (self.sound, clear, close):
+            button.setObjectName("pill"); button.setCursor(Qt.PointingHandCursor)
+        head.addWidget(logo); head.addLayout(names); head.addStretch(); head.addWidget(self.sound); head.addWidget(clear); head.addWidget(close)
+        rule = QFrame(); rule.setObjectName("rule"); rule.setFixedHeight(1); column.addWidget(rule)
         column.addWidget(ed.journal, 1)             # the same widgets, moved out of the AI Director tab
         old, ed.ask = ed.ask, ChatInput(line, accent)
         old.hide()
@@ -236,7 +316,13 @@ class Chat(QObject):
         self.recorder = None
         self.heard.connect(self.send_voice)
         row = QHBoxLayout(); column.addLayout(row)
-        row.addWidget(ed.ask, 1); row.addWidget(self.mic_button, 0, Qt.AlignBottom)
+        self.send_button = QToolButton(); self.send_button.setToolTip("Send (Enter)")
+        self.send_button.setFixedSize(40, 40); self.send_button.setIconSize(QSize(20, 20))
+        self.send_button.setIcon(send_icon()); self.send_button.setCursor(Qt.PointingHandCursor)
+        self.send_button.setStyleSheet(f"QToolButton{{background:{QSS_GRADIENT};border:0;border-radius:20px;padding:0}}")
+        self.send_button.clicked.connect(ed.ask.returnPressed.emit)
+        row.setSpacing(8); row.addWidget(ed.ask, 1)
+        row.addWidget(self.mic_button, 0, Qt.AlignBottom); row.addWidget(self.send_button, 0, Qt.AlignBottom)
         ed.journal.setSpacing(4)
         ed.journal.setSelectionMode(QAbstractItemView.NoSelection)
         ed.journal.setResizeMode(QListView.Adjust)
@@ -476,7 +562,7 @@ class Chat(QObject):
     def place(self):
         W, H = self.ed.width(), self.ed.height()
         self.put(self.button, "button", W - self.button.width() - 8, H - self.button.height() - 78)
-        wide, high = min(370, W - 40), min(480, H - 260)
+        wide, high = min(400, W - 40), min(560, H - 200)
         self.box.resize(wide, high)
         self.follow()
         self.peek.setFixedWidth(260); self.peek.adjustSize()

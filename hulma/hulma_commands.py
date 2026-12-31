@@ -3,7 +3,8 @@ what changed, and a reader for plain Taglish / English commands that needs no AI
 import os
 import re
 
-from PySide6.QtWidgets import QAbstractButton
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QAbstractButton, QTabWidget
 
 import hulma_chatmore
 import hulma_engine as engine
@@ -83,7 +84,7 @@ def items(ed, wanted, grading=False):
     elif re.fullmatch(r"clip ?\d+", word):
         n = int(re.search(r"\d+", word).group()) - 1
         if not 0 <= n < len(ed.clips):
-            raise ValueError(f"walang clip {n + 1}; {len(ed.clips)} lang ang clip sa main video")
+            raise ValueError(f"there is no clip {n + 1}; {len(ed.clips)} clip(s) in the main video")
         found = [ed.clips[n]]
     else:
         found = [i for i in visuals(ed) if word in names_of(i)]
@@ -92,10 +93,10 @@ def items(ed, wanted, grading=False):
         if not found:
             key = library_key(ed, word)
             if key is None:
-                raise ValueError(f"wala akong makitang “{wanted}” sa timeline o sa Media")
+                raise ValueError(f"I can't find “{wanted}” on the timeline or in Media")
             found = [put_on_timeline(ed, key)]
     if not found:
-        raise ValueError("walang clip o layer na mapaglalapatan nito. I-click muna ang gusto mo sa timeline")
+        raise ValueError("there is no clip or layer to apply this to. Click one on the timeline first")
     return found
 
 
@@ -103,7 +104,7 @@ def put_on_timeline(ed, key):
     """A file that is only in Media goes on the main video first."""
     item = library(ed)[key]
     if item.media.get("kind") == "audio":
-        raise ValueError(f"audio ang {key}, hindi picture o video")
+        raise ValueError(f"{key} is audio, not a picture or video")
     ed.add_again(item)
     return ed.clips[-1]
 
@@ -111,7 +112,7 @@ def put_on_timeline(ed, key):
 def described(ed, found):
     if len(found) == 1:
         return target.name(ed, found[0])
-    return f"{len(found)} na item"
+    return f"{len(found)} item(s)"
 
 
 def redraw(ed):
@@ -133,22 +134,22 @@ def look(ed, step):
     fresh_looks()
     name = next((n for n in LOOKS if n.lower() == str(step.get("name", "")).lower()), None)
     if name is None:
-        raise ValueError(f"walang filter na “{step.get('name')}”. Meron: {', '.join(LOOKS)}")
+        raise ValueError(f"there is no filter “{step.get('name')}”. Available: {', '.join(LOOKS)}")
     found = [i for i in items(ed, step.get("target"), True) if target.supports(i, "bright")]
     if not found:
-        raise ValueError("hindi nalalagyan ng kulay ang text")
+        raise ValueError("text can't be given a color filter")
     ed.remember()
     for item in found:
         item.update(zip(GRADE, LOOKS[name]))
     redraw(ed)
-    return f"{name} na kulay sa {described(ed, found)}"
+    return f"{name} look on {described(ed, found)}"
 
 
 def adjust(ed, step):
     key = {"volume": "vol", "brightness": "bright", "saturation": "sat", "zoom": "scale", "size": "scale",
            "rotation": "rot"}.get(step.get("prop"), step.get("prop"))
     if key not in PROPS:
-        raise ValueError(f"hindi ko kilala ang setting na “{step.get('prop')}”")
+        raise ValueError(f"I don't know the setting “{step.get('prop')}”")
     wanted = str(step.get("target") or "").lower()
     if key == "vol" and wanted in SOUND_WORDS:
         found = sounds_of(ed, wanted)
@@ -157,7 +158,7 @@ def adjust(ed, step):
         if key == "vol" and not step.get("target") and getattr(ed, "focus", None) is None:
             found += ed.sounds
     if not found:
-        raise ValueError(f"walang {PROPS[key][3]} ang napili (walang ganito ang picture)")
+        raise ValueError(f"the selection has no {PROPS[key][3]} (pictures don't have it)")
     ed.remember()
     values = []
     for item in found:
@@ -178,13 +179,13 @@ def adjust(ed, step):
             ed.pip.edited(item)
     redraw(ed)
     where = described(ed, found) if len(found) > 1 or "path" in found[0] and "at" not in found[0] else "audio"
-    return f"{PROPS[key][3]} = {values[0]:g} sa {where}"
+    return f"{PROPS[key][3]} = {values[0]:g} on {where}"
 
 
 def toggle(ed, step):
     key = step.get("prop")
     if key not in TOGGLES:
-        raise ValueError(f"hindi ko kilala ang “{key}”")
+        raise ValueError(f"I don't know “{key}”")
     on = step.get("on", True) not in (False, "false", "off", 0)
     wanted = str(step.get("target") or "").lower()
     if key == "mute" and wanted in SOUND_WORDS:
@@ -198,7 +199,7 @@ def toggle(ed, step):
     else:
         found = [i for i in items(ed, step.get("target") or "all") if target.supports(i, key)]
         if not found:
-            raise ValueError(f"walang video na puwedeng lagyan ng {TOGGLES[key]} (walang ganito ang picture)")
+            raise ValueError(f"there is no video to apply {TOGGLES[key]} to (pictures can't use it)")
         ed.remember()
         for item in found:
             item[key] = on
@@ -224,14 +225,14 @@ def reset(ed, step):
             elif key in item:
                 item[key] = target.DEFAULTS[key]
     redraw(ed)
-    return f"ibinalik sa default ang {what} ng {described(ed, found)}"
+    return f"reset {what} to default on {described(ed, found)}"
 
 
 def sounds_of(ed, word):
     kind = SOUND_WORDS[word]
     found = [s for s in ed.sounds if kind is None or s["kind"] == kind]
     if not found:
-        raise ValueError(f"walang {word} sa timeline")
+        raise ValueError(f"there is no {word} on the timeline")
     return found
 
 
@@ -248,9 +249,9 @@ def delete(ed, step):
                 setattr(ed, key, ""); ed.tracks[key].setSource(ed.tracks[key].source().__class__())
                 count += 1
         if not count:
-            raise ValueError(f"walang {wanted} sa timeline")
+            raise ValueError(f"there is no {wanted} on the timeline")
         ed.keys.clear(); redraw(ed)
-        return f"tinanggal ang {count} {wanted}"
+        return f"removed {count} {wanted}"
     if wanted in ("captions",):
         found = [l for l in ed.layers if l.get("auto")]
     elif wanted in ("text", "texts", "title"):
@@ -259,10 +260,10 @@ def delete(ed, step):
         if wanted not in ("selected", "current", "all", "video", "lahat") and not re.fullmatch(r"clip ?\d+", wanted):
             if not any(wanted in names_of(i) or (i.get("kind") == "text" and wanted in i["text"].lower())
                        for i in ed.clips + ed.layers):
-                raise ValueError(f"wala sa timeline ang “{step.get('target')}”")
+                raise ValueError(f"“{step.get('target')}” is not on the timeline")
         found = items(ed, wanted)
     if not found:
-        raise ValueError(f"walang {wanted} na matatanggal")
+        raise ValueError(f"there is no {wanted} to remove")
     label = described(ed, found)
     ed.remember()
     for c in ed.clips:
@@ -277,7 +278,7 @@ def delete(ed, step):
     ed.current = min(max(ed.current, 0), len(ed.clips) - 1)
     ed.select(ed.current) if ed.clips else ed.refresh()
     redraw(ed)
-    return f"tinanggal ang {label}"
+    return f"removed {label}"
 
 
 def remove(ed, step):
@@ -288,27 +289,27 @@ def remove(ed, step):
         return delete(ed, dict(target=what))
     if what == "markers":
         if not (ed.markers or ed.scenes):
-            raise ValueError("walang marker")
+            raise ValueError("there are no markers")
         ed.remember(); ed.markers.clear(); ed.scenes.clear(); redraw(ed)
-        return "tinanggal ang mga marker"
+        return "removed the markers"
     if what == "silence":
         return remove_silence(ed, step)
     fields = {"transition": dict(trans=""), "background": dict(bgimg="", blurbg=False), "greenscreen": dict(chroma="", bgimg=""),
               "fade": dict(fadein=0.0, fadeout=0.0), "keyframes": dict(keys=[], vkeys=[]),
               "filter": dict(zip(GRADE, (0.0, 1.0, 1.0, 0.0)), lut="", gradecube="", grade=None)}.get(what)
     if fields is None:
-        raise ValueError(f"hindi ko alam kung paano tanggalin ang “{what}”")
+        raise ValueError(f"I don't know how to remove “{what}”")
     found = items(ed, wanted or "all")
     had = [i for i in found if any(i.get(k, target.DEFAULTS.get(k, v)) not in (v, (), None, "") for k, v in fields.items())]
     cover = [l for l in ed.layers if l.get("capbg")] if what == "background" else []
     if not had and not cover:
-        raise ValueError(f"walang {what} na matatanggal")
+        raise ValueError(f"there is no {what} to remove")
     ed.remember()
     for item in had:
         item.update(fields)
     ed.layers[:] = [l for l in ed.layers if not any(l is c for c in cover)]
     redraw(ed)
-    return f"tinanggal ang {what} sa {len(had) + len(cover)} item"
+    return f"removed {what} from {len(had) + len(cover)} item(s)"
 
 
 def cut_range(ed, a, b):
@@ -367,7 +368,7 @@ def whole_length(ed):
 def trim(ed, step):
     total = whole_length(ed)
     if total <= 0:
-        raise ValueError("walang laman ang timeline")
+        raise ValueError("the timeline is empty")
     if step.get("seconds") is not None:                  # keep only this long
         a, b = float(step["seconds"]), total
     elif step.get("cut_start") is not None:
@@ -378,11 +379,11 @@ def trim(ed, step):
         a, b = float(step.get("from") or 0), float(step.get("to") or 0)
     a, b = max(0.0, a), min(total, b)
     if b - a < .05:
-        raise ValueError(f"wala nang mababawas doon; {total:.1f}s ang haba ng video")
+        raise ValueError(f"nothing to cut there; the video is {total:.1f}s long")
     if b - a >= total - .05:
-        raise ValueError(f"matatanggal ang buong video; {total:.1f}s lang ang haba")
+        raise ValueError(f"that would remove the whole video; it is only {total:.1f}s long")
     cut_range(ed, a, b)
-    return f"binawas ang {b - a:.1f}s ({engine.clock(a)} hanggang {engine.clock(b)}); {whole_length(ed):.1f}s na ngayon"
+    return f"cut {b - a:.1f}s ({engine.clock(a)} to {engine.clock(b)}); {whole_length(ed):.1f}s left"
 
 
 def split(ed, step):
@@ -396,9 +397,9 @@ def split(ed, step):
             ed.clips.insert(n + 1, engine.copy_clip(c, start=cut, text="", fadein=0.0))
             c["end"], c["fadeout"] = cut, 0.0
             redraw(ed)
-            return f"hinati sa {engine.clock(at)}"
+            return f"split at {engine.clock(at)}"
         passed += long
-    raise ValueError("walang main video clip na mahahati sa oras na iyon")
+    raise ValueError("there is no main video clip to split at that time")
 
 
 def duplicate(ed, step):
@@ -411,7 +412,7 @@ def duplicate(ed, step):
             n = next(i for i, c in enumerate(ed.clips) if c is item)
             ed.clips.insert(n + 1, engine.copy_clip(item, trans=item["trans"]))
     redraw(ed)
-    return f"dinuplicate ang {described(ed, found)}"
+    return f"duplicated {described(ed, found)}"
 
 
 def place(ed, step):
@@ -419,7 +420,7 @@ def place(ed, step):
     found = items(ed, step.get("target") or "selected")
     start, seconds = step.get("start"), step.get("seconds")
     if start is None and seconds is None:
-        raise ValueError("kulang ng oras o haba")
+        raise ValueError("a time or length is missing")
     ed.remember()
     for item in found:
         if target.is_layer(item):
@@ -431,9 +432,9 @@ def place(ed, step):
             end = item["start"] + max(.2, float(seconds)) * item["speed"]
             item["end"] = min(item["media"]["dur"], end)
         else:
-            raise ValueError("ang main video ay sunod-sunod; layer lang ang mailalagay sa ibang oras")
+            raise ValueError("main video clips run back to back; only layers can be moved to another time")
     redraw(ed)
-    return f"inayos ang oras ng {described(ed, found)}"
+    return f"retimed {described(ed, found)}"
 
 
 def title(ed, step):
@@ -441,22 +442,22 @@ def title(ed, step):
     ed.extra.add("text", text=words, start=float(step.get("at") or 0), dur=float(step.get("seconds") or 4),
                  font="Arial", color="#ffffff", outline="#17120c", bg="#66000000")
     redraw(ed)
-    return f"title na “{words}”"
+    return f"added title “{words}”"
 
 
 def edit_text(ed, step):
     words = str(step.get("text") or "")
     if not words:
-        raise ValueError("ano ang ipapalit na text?")
+        raise ValueError("what should the new text be?")
     one = target.current(ed)
     found = items(ed, step.get("target")) if step.get("target") else [one] if one else []
     found = [i for i in found if i.get("kind") == "text"] or [i for i in found if target.supports(i, "text") and "path" in i and "kind" not in i]
     if len(found) != 1:
-        raise ValueError("i-click muna ang isang text na papalitan")
+        raise ValueError("click the text you want to change first")
     ed.remember()
     found[0]["text"] = words
     redraw(ed)
-    return f"pinalitan ang text ng “{words}”"
+    return f"changed the text to “{words}”"
 
 
 def caption_style(ed, step):
@@ -469,7 +470,7 @@ def caption_style(ed, step):
     if which == "selected" and target.current(ed) is not None and target.current(ed).get("kind") == "text":
         found = [target.current(ed)]
     if not found:
-        raise ValueError("wala pang captions o text")
+        raise ValueError("there are no captions or text yet")
     changes = {k: step[k] for k in ("color", "outline", "bg", "font") if step.get(k) is not None}
     spot = {"top": -780.0, "taas": -780.0, "middle": -420.0, "gitna": -420.0, "bottom": 0.0, "baba": 0.0}.get(step.get("position"))
     if not changes and spot is None and not step.get("size") and step.get("bigger") is None:
@@ -486,7 +487,7 @@ def caption_style(ed, step):
         elif step.get("bigger") is not None:
             l["scale"] = round(min(3.0, max(.2, l["scale"] * (1.25 if step["bigger"] else .8))), 3)
     redraw(ed)
-    return f"binago ang style ng {len(found)} text/caption"
+    return f"restyled {len(found)} text/caption"
 
 
 def captions(ed, step):
@@ -494,11 +495,11 @@ def captions(ed, step):
         import hulma_assistant
         layers = [l for l in ed.layers if l["kind"] == "video"]
         if not any(s.get("kind") != "sfx" for s in ed.sounds) and layers:
-            raise ValueError("para sa video na nasa upper track: i-right-click ito at piliin ang Auto Caption")
+            raise ValueError("for a video on an upper track: right-click it and choose Auto Caption")
         hulma_assistant.caption_sounds(ed)
     else:
         ed.extra.caption()
-    return "gumagawa na ng captions (hintayin ang progress bar)"
+    return "making captions (watch the progress bar)"
 
 
 def fade(ed, step):
@@ -512,21 +513,21 @@ def fade(ed, step):
         for item in found:
             item["fadein"] = item["fadeout"] = long
     redraw(ed)
-    return f"nilagyan ng {long:g}s fade"
+    return f"added a {long:g}s fade"
 
 
 def transition(ed, step):
     if len(ed.clips) < 2:
-        raise ValueError("kailangan ng 2 clip o higit pa sa main video para sa transition")
+        raise ValueError("a transition needs 2 or more clips in the main video")
     name = str(step.get("name") or "Cross-dissolve").lower()
     code = next((c for n, c in TRANSITIONS.items() if name in (n.lower(), c)), None)
     if code is None:
-        raise ValueError(f"walang transition na “{step.get('name')}”. Meron: {', '.join(TRANSITIONS)}")
+        raise ValueError(f"there is no transition “{step.get('name')}”. Available: {', '.join(TRANSITIONS)}")
     ed.remember()
     for c in ed.clips[1:]:
         c["trans"], c["tdur"] = code, .45
     redraw(ed)
-    return f"transition sa {len(ed.clips) - 1} na hiwa"
+    return f"transition added to {len(ed.clips) - 1} cut(s)"
 
 
 def background(ed, step):
@@ -535,24 +536,24 @@ def background(ed, step):
     if key is None:
         path = shortcuts.find_file(step.get("name"), shortcuts.PICTURES)
         if not path:
-            raise ValueError(f"hindi ko makita ang “{step.get('name')}” sa Media o sa mga folder mo")
+            raise ValueError(f"I can't find “{step.get('name')}” in Media or your folders")
         ed.import_media([path])
         hulma_assistant.set_background(ed, path)
-        return f"{os.path.basename(path)} na ang background"
+        return f"{os.path.basename(path)} is now the background"
     path = library(ed)[key].media.get("source") or library(ed)[key].media["path"]
     if not path.lower().endswith(engine.IMAGES):
-        raise ValueError("picture lang ang puwedeng background")
+        raise ValueError("only a picture can be the background")
     hulma_assistant.set_background(ed, path)
-    return f"{key} na ang background"
+    return f"{key} is now the background"
 
 
 def add_media(ed, step):
     key = library_key(ed, step.get("name"))
     if key is None:
-        raise ValueError(f"wala sa Media ang “{step.get('name')}”")
+        raise ValueError(f"“{step.get('name')}” is not in Media")
     ed.add_again(library(ed)[key])
     redraw(ed)
-    return f"nilagay ang {key} sa timeline"
+    return f"put {key} on the timeline"
 
 
 def music(ed, step):
@@ -563,45 +564,45 @@ def music(ed, step):
     if key and library(ed)[key].media.get("kind") == "audio":
         ed.add_again(library(ed)[key])
         redraw(ed)
-        return f"nilagay ang {key} sa audio track"
+        return f"put {key} on the audio track"
     names = hulma_music.tracks()
     pick = next((n for m, n in names if wanted and wanted in (n.lower(), m.lower())), None if wanted else names[0][1])
     if pick is None:
-        raise ValueError(f"walang music na “{wanted}” sa Media o sa built-in")
+        raise ValueError(f"no music called “{wanted}” in Media or built in")
     path = hulma_music.path(pick)
     ed.remember()
     long = whole_length(ed) or more.file_length(path)
     ed.sounds.append(more.sound("music", path, 0.0, long))
     redraw(ed)
-    return f"nilagay ang built-in music na {hulma_music.label(pick)}"
+    return f"added built-in music {hulma_music.label(pick)}"
 
 
 def aspect(ed, step):
     ratio = str(step.get("ratio") or "16:9")
     index = {"16:9": 0, "9:16": 1, "1:1": 2, "4:5": 3}.get(ratio)
     if index is None or index >= ed.aspect.count():
-        raise ValueError(f"walang {ratio} na size")
+        raise ValueError(f"there is no {ratio} size")
     ed.aspect.setCurrentIndex(index)
-    return f"{ratio} na ang project"
+    return f"{ratio} is now the project size"
 
 
 def remove_silence(ed, step):
     if not ed.clips:
-        raise ValueError("kailangan ng video sa main track (V1) para matanggal ang silence")
+        raise ValueError("removing silence needs a video on the main track (V1)")
     plan = engine.plan_auto_edit(ed.clips, ed.style_box.currentText(), target=0)
     ed.run_plan([s for s in plan if s[0] in ("scan", "remove") or (s[0] == "split" and not s[1].get("carry"))])
     ed.director.finish_now()
-    return "tinatanggal ang mga tahimik na bahagi"
+    return "removing the silent parts"
 
 
 def auto_edit(ed, step):
     if not ed.clips:
-        raise ValueError("kailangan ng video sa main track (V1) para sa auto edit")
+        raise ValueError("auto edit needs a video on the main track (V1)")
     if step.get("action") == "highlights":
         ed.auto_edit("Highlights", int(step.get("seconds") or 30))
     else:
         ed.auto_edit()
-    return "sinimulan ang auto edit"
+    return "started auto edit"
 
 
 def clip_tool(ed, step):
@@ -611,16 +612,16 @@ def clip_tool(ed, step):
         found = items(ed, step.get("target") or "selected")
         item = next((i for i in found if not target.is_layer(i) or i["kind"] == "video"), None)
         if item is None:
-            raise ValueError("video lang ang puwede rito; picture ang napili")
+            raise ValueError("this needs a video; a picture is selected")
         if target.is_layer(item):
             target.focus(ed, item)
             if action == "freeze" and not 0 <= ed.position() - item["start"] <= item["dur"]:
-                raise ValueError("ilagay ang playhead sa loob ng video layer")
+                raise ValueError("put the playhead inside the video layer")
         else:
             ed.focus = None
             ed.select(next(i for i, c in enumerate(ed.clips) if c is item))
         ed.fx.freeze() if action == "freeze" else ed.fx.reverse()
-        return "freeze frame na 3s" if action == "freeze" else "nire-reverse na (hintayin ang progress bar)"
+        return "added a 3s freeze frame" if action == "freeze" else "reversing (watch the progress bar)"
     if step.get("target"):
         found = items(ed, step["target"])
         n = next((i for i, c in enumerate(ed.clips) if c is found[0]), None)
@@ -628,23 +629,23 @@ def clip_tool(ed, step):
             ed.select(n)
     ed.focus = None
     if not ed.clip():
-        raise ValueError("kailangan ng clip sa main video (V1) para dito")
+        raise ValueError("this needs a clip in the main video (V1)")
     if action == "speed_ramp":
         import hulma_adv
         wanted = str(step.get("name") or "slow").lower()
         name = next((n for n in hulma_adv.RAMPS if wanted in n.lower()), None)
         if name is None:
-            raise ValueError(f"mga speed ramp: {', '.join(hulma_adv.RAMPS)}")
+            raise ValueError(f"speed ramps: {', '.join(hulma_adv.RAMPS)}")
         ed.adv.ramp(name)
         return f"speed ramp: {name}"
     import importlib.util
     if any(importlib.util.find_spec(m) is None for m in ("rembg", "onnxruntime", "cv2")):
-        raise ValueError("kailangan muna: pip install rembg onnxruntime opencv-python-headless")
+        raise ValueError("first run: pip install rembg onnxruntime opencv-python-headless")
     picture = ""
     if step.get("name"):
         picture = picture_path(ed, step["name"])
     ed.adv.cutout(picture)
-    return "tinatanggal ang background (hintayin ang progress bar)"
+    return "removing the background (watch the progress bar)"
 
 
 def marker(ed, step):
@@ -652,15 +653,15 @@ def marker(ed, step):
     ed.remember()
     ed.markers[:] = sorted(set(ed.markers) | {at})
     redraw(ed)
-    return f"marker sa {engine.clock(at)}"
+    return f"marker at {engine.clock(at)}"
 
 
 def history(ed, step):
     back = step["action"] == "undo"
     if not (ed.undo_stack if back else ed.redo_stack):
-        raise ValueError("wala nang " + ("maa-undo" if back else "mare-redo"))
+        raise ValueError("nothing to " + ("undo" if back else "redo"))
     ed.undo() if back else ed.redo()
-    return "in-undo" if back else "ni-redo"
+    return "undone" if back else "redone"
 
 
 def plain(text):
@@ -681,16 +682,59 @@ def buttons(ed):
     return found
 
 
+class Choice:
+    """A tab or menu item, pressed the same way as a button."""
+    def __init__(self, name, click, enabled=True):
+        self.name, self.click, self.enabled = name, click, enabled
+
+    def isEnabled(self):
+        return self.enabled
+
+    def text(self):
+        return self.name
+
+
+def choices(ed):
+    """Everything that can be opened or picked: buttons, cards, tabs and menu items."""
+    found = buttons(ed)
+    for tabs in ed.findChildren(QTabWidget):
+        for i in range(tabs.count()):
+            found.setdefault(plain(tabs.tabText(i)), Choice(tabs.tabText(i), lambda t=tabs, i=i: t.setCurrentIndex(i),
+                                                           tabs.isTabEnabled(i)))
+    for action in ed.findChildren(QAction):
+        if len(plain(action.text())) > 2:
+            found.setdefault(plain(action.text()), Choice(action.text(), action.trigger, action.isEnabled()))
+    return found
+
+
+OPEN = r"(?:buksan|open|pindutin|i-?click|click|press|show|ipakita|pakita|pumunta sa|punta sa|apply|gamitin|ilapat)"
+FILLER = r"^(?:(?:mo|ang|ung|yung|the|nga|sa) )+|(?: (?:tab|window|panel|page|button|effect|transition|filter|nga|po))+$"
+
+
+def open_named(ed, text):
+    """"buksan ang color tab", "apply wipe up": only when the whole name matches something on screen."""
+    asked = re.match(rf"(?:paki )?{OPEN} (.+)", plain(text))
+    if not asked:
+        return None
+    found = choices(ed)
+    name = re.sub(r"^(?:(?:mo|ang|ung|yung|the|nga|sa) )+", "", asked[1])
+    for wanted in (name, re.sub(FILLER, "", name)):
+        if wanted in found:
+            return [dict(action="press", name=wanted)]
+    return None
+
+
 def press(ed, step):
     wanted = plain(str(step.get("name") or ""))
-    found = buttons(ed)
+    found = choices(ed)
     b = found.get(wanted) or next((b for n, b in found.items() if wanted and re.search(rf"\b{re.escape(wanted)}\b", n)), None)
     if b is None:
-        raise ValueError(f"walang button na “{step.get('name')}”")
+        raise ValueError(f"there is no button called “{step.get('name')}”")
     if not b.isEnabled():
-        raise ValueError(f"naka-disable ngayon ang “{step.get('name')}”")
+        raise ValueError(f"“{step.get('name')}” is disabled right now")
     b.click()
-    return f"pinindot ang “{getattr(b, 'name', '') or b.text()}”"
+    label = str(getattr(b, "name", "") or b.text()).split("\n")[-1].replace("&&", "&")
+    return f"opened “{label}”"
 
 
 def videos_folder():
@@ -712,33 +756,33 @@ def new_path(folder, name, ext):
 
 def export(ed, step):
     if ed.rendering:
-        raise ValueError("may ini-export pa")
+        raise ValueError("an export is still running")
     if not (ed.clips or ed.layers):
-        raise ValueError("walang laman ang timeline")
+        raise ValueError("the timeline is empty")
     height = int(step.get("resolution") or 1080)
     if height not in (720, 1080, 2160):
-        raise ValueError("720, 1080 o 2160 lang ang resolution")
+        raise ValueError("720, 1080 o 2160 are the only resolutions")
     kind = "." + str(step.get("format") or "mp4").lower().lstrip(".")
     if kind not in (".mp4", ".mp3", ".gif"):
-        raise ValueError("mp4, mp3 o gif lang")
+        raise ValueError("only mp4, mp3 or gif")
     out = new_path(videos_folder(), step.get("name") or ed.name_box.text() or "Hulma video", kind)
     project.export(ed, out, ed.text_picture, dict(height=height, crf=18, fps=int(step.get("fps") or 30), gpu=False))
-    return f"ine-export sa {out}"
+    return f"exporting to {out}"
 
 
 def save(ed, step):
     if step.get("name") or not ed.project_path:
         ed.project_path = new_path(videos_folder(), step.get("name") or ed.name_box.text() or "Hulma project", ".hulma")
     if not project.save(ed):
-        raise ValueError("hindi na-save")
-    return f"naka-save sa {ed.project_path}"
+        raise ValueError("it was not saved")
+    return f"saved to {ed.project_path}"
 
 
 def picture_path(ed, name):
     key = library_key(ed, name)
     path = key and (library(ed)[key].media.get("source") or library(ed)[key].media["path"])
     if not path or not path.lower().endswith(engine.IMAGES):
-        raise ValueError(f"walang picture na “{name}” sa Media")
+        raise ValueError(f"no picture called “{name}” in Media")
     return path
 
 
@@ -746,7 +790,7 @@ def color_of(value, usual):
     value = str(value or usual).lower()
     value = COLORS.get(value, value)
     if not re.fullmatch(r"#[0-9a-f]{6}", value):
-        raise ValueError(f"hindi ko alam ang kulay na “{value}”")
+        raise ValueError(f"I don't know the color “{value}”")
     return value
 
 
@@ -756,7 +800,7 @@ def title_card(ed, step):
     words = str(step.get("text") or ("Welcome" if intro else "Thanks for watching!"))
     ed.style_tools.title_card(theme, intro, words)
     redraw(ed)
-    return f"{step['action']} na “{words}”"
+    return f"{step['action']} added “{words}”"
 
 
 def sticker(ed, step):
@@ -766,46 +810,46 @@ def sticker(ed, step):
     wanted = aliases.get(wanted, wanted or str(step.get("name")))
     name = next((n for n in hulma_style.SHAPES if wanted in n.lower()), None)
     if name is None:
-        raise ValueError(f"mga sticker: {', '.join(hulma_style.SHAPES)}")
+        raise ValueError(f"stickers: {', '.join(hulma_style.SHAPES)}")
     ed.extra.add("image", path=hulma_style.shape_file(name, color_of(step.get("color"), "#f2a93b")), scale=.18)
     redraw(ed)
-    return f"sticker na {name}"
+    return f"added sticker {name}"
 
 
 def text_preset(ed, step):
     wanted = str(step.get("name") or "").lower()
     name = next((n for n in hulma_style.TEXTS if wanted and wanted in n.lower()), None)
     if name is None:
-        raise ValueError(f"mga text preset: {', '.join(hulma_style.TEXTS)}")
+        raise ValueError(f"text presets: {', '.join(hulma_style.TEXTS)}")
     ed.style_tools.text(name)
     if step.get("text"):
         ed.extra.current()["text"] = str(step["text"])
     redraw(ed)
-    return f"{name} na text"
+    return f"{name} text added"
 
 
 def greenscreen(ed, step):
     color = color_of(step.get("color"), "#00ff00")
     found = [i for i in items(ed, step.get("target") or "selected") if target.supports(i, "chroma")]
     if not found:
-        raise ValueError("pumili ng video o picture")
+        raise ValueError("select a video or picture")
     ed.remember()
     for item in found:
         item["chroma"] = color
     redraw(ed)
-    return f"tinanggal ang kulay {color} sa {described(ed, found)}"
+    return f"removed {color} from {described(ed, found)}"
 
 
 def duck(ed, step):
     value = min(100, max(0, int(step.get("percent", 75))))
     ed.style_tools.duck.setValue(value)
     ed.duck = value / 100
-    return f"hihina ang music nang {value}% kapag may nagsasalita"
+    return f"music drops {value}% while someone is talking"
 
 
 def beats(ed, step):
     if not any(s["kind"] == "music" for s in ed.sounds):
-        raise ValueError("maglagay muna ng music")
+        raise ValueError("add some music first")
     before = len(ed.markers)
     ed.style_tools.beats(int(step.get("every") or 4))
     return f"{len(ed.markers) - before} beat marker"
@@ -813,24 +857,24 @@ def beats(ed, step):
 
 def split_markers(ed, step):
     if not (ed.clips and ed.markers):
-        raise ValueError("kailangan ng main video at marker")
+        raise ValueError("this needs a main video and a marker")
     before = len(ed.clips)
     ed.style_tools.split()
-    return f"{len(ed.clips) - before} hiwa sa mga marker"
+    return f"{len(ed.clips) - before} cut(s) at the markers"
 
 
 def thumbnail(ed, step):
     from hulma_editor import Stage
     if not (ed.clips or ed.layers):
-        raise ValueError("walang laman ang timeline")
+        raise ValueError("the timeline is empty")
     out = new_path(videos_folder(), step.get("name") or "thumbnail", ".jpg")
     stage = Stage(ed); stage.resize(*ed.canvas)
     stage.frame = ed.stage.frame
     saved = stage.grab().save(out)
     stage.deleteLater()
     if not saved:
-        raise ValueError("hindi na-save ang thumbnail")
-    return f"thumbnail sa {out}"
+        raise ValueError("the thumbnail was not saved")
+    return f"thumbnail saved to {out}"
 
 
 def import_file(ed, step):
@@ -838,9 +882,9 @@ def import_file(ed, step):
     if not os.path.isfile(path):
         path = shortcuts.find_file(path, shortcuts.MEDIA) or path
     if not os.path.isfile(path):
-        raise ValueError(f"walang file na “{path}”")
+        raise ValueError(f"there is no file “{path}”")
     ed.import_media([path])
-    return f"ini-import ang {os.path.basename(path)}"
+    return f"importing {os.path.basename(path)}"
 
 
 ACTIONS = {"look": look, "adjust": adjust, "toggle": toggle, "reset": reset, "delete": delete, "remove": remove,
@@ -855,6 +899,21 @@ ACTIONS = {"look": look, "adjust": adjust, "toggle": toggle, "reset": reset, "de
            "thumbnail": thumbnail, "import": import_file}
 
 
+def globe(ed, step):
+    """One round part of a picture clip moves like a ball."""
+    import hulma_globe
+    found = items(ed, step.get("target") or "selected")
+    clip = next((i for i in found if not target.is_layer(i)), None)
+    if clip is None:
+        raise ValueError("Globe needs a picture clip on the main video track (V1)")
+    hulma_globe.ask(ed, clip, step.get("name") if step.get("name") in dict((k, t) for t, k in hulma_globe.MODES) else
+                    hulma_globe.named(str(step.get("name") or "")) or "rock")
+    return "making the 3D animation (watch the progress bar)"
+
+
+ACTIONS["globe"] = globe
+
+
 def run(ed, step):
     """Do one step and say what changed. Raises when nothing could be done."""
     action = step.get("action")
@@ -864,7 +923,7 @@ def run(ed, step):
     elif action == "stabilize":
         step.update(action="toggle", prop="stab")
     if step["action"] not in ACTIONS:
-        raise ValueError(f"hindi ko alam ang “{action}”")
+        raise ValueError(f"I don't know “{action}”")
     return ACTIONS[step["action"]](ed, step)
 
 
@@ -1102,6 +1161,9 @@ def read_words(ed, text):
     more = hulma_chatmore.read(ed, text)
     if more:
         return more
+    named_choice = open_named(ed, text)
+    if named_choice:
+        return named_choice
     imported = re.match(r"(?:i-?)?import\s+(.+)$", raw, re.I)
     if imported:
         return [dict(action="import", path=imported[1])]
