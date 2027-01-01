@@ -74,7 +74,7 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           $iscc = "${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe"
-          & $iscc "/DAppVersion=1.1.37-ci" packaging/installer.iss
+          & $iscc "/DAppVersion=1.1.38-ci" packaging/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "installer_output/TanghalDeck_Setup.exe")) { throw "Installer executable was not produced." }
 

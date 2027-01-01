@@ -13,7 +13,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage
                            QPixmap, QShortcut)
 from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QScreenCapture, QVideoSink
 from PySide6.QtWidgets import (QDockWidget, QCheckBox, QComboBox, QFileDialog, QFrame, QGraphicsItem, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+                               QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea,
                                QSlider, QTabWidget, QVBoxLayout, QWidget)
 
 TRANSITIONS = ("Fade", "Cut", "Fade through black", "Slide", "Wipe", "Zoom")
@@ -296,7 +296,7 @@ QTabBar::tab:selected { border-bottom:2px solid $FG; font-weight:700; }
 
 # columns from left to right (top to bottom in each), column widths, panel heights
 DEFAULT_LAYOUT = ((("preview", "controls", "displays"), ("program", "sources", "tools")), (900, 900),
-                  ((380, 130, 270), (380, 210, 220)))
+                  ((400, 130, 250), (400, 180, 200)))     # Preview and Program the same size
 PRESETS = {
     "Default": DEFAULT_LAYOUT,
     "Multiview": ((("preview", "controls", "displays"), ("program", "sources"), ("tools",)), (750, 750, 340),
@@ -612,13 +612,143 @@ class TileGrid(QScrollArea):
         self.arrange()
 
     def arrange(self):
-        columns = max(1, (self.viewport().width() - 12) // 186)
+        if not self.tiles:
+            return
+        # measured without the scroll bar, so its coming and going cannot make the sizes flicker
+        room = self.width() - self.verticalScrollBar().sizeHint().width() - 20
+        count, best, columns = len(self.tiles), 0, 1
+        for c in range(1, count + 1):                     # the split that gives the biggest pictures
+            rows = -(-count // c)
+            wide = min((room - 6 * (c - 1)) // c - 14, ((self.height() - 20) // rows - 120) * 16 // 9)
+            if wide > best:
+                best, columns = wide, c
+        if best < 166:                                    # too many to fit: small tiles, and scroll
+            best, columns = 166, max(1, (room + 6) // 186)
+        best = min(best, 480)
         for i, tile in enumerate(self.tiles):
+            tile.setFixedWidth(best + 14)
+            tile.picture.setFixedSize(best, best * 9 // 16)
             self.grid.addWidget(tile, i // columns, i % columns)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange()
+
+
+class Multiview(QWidget):
+    """Every camera at once, full screen. Red is on air, green is on Preview."""
+
+    def __init__(self, studio):
+        super().__init__(studio.window, Qt.Window)
+        self.studio, self.cells = studio, []
+        self.setWindowTitle("TanghalDeck · Multiview")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.update)
+
+    def cameras(self):
+        return [(key, tile) for key, tile in self.studio.tiles.items() if tile.number]
+
+    def showEvent(self, _):
+        self.clock.start(66)
+
+    def hideEvent(self, _):
+        self.clock.stop()
+
+    def paintEvent(self, _):
+        s = self.studio
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor("#000000"))
+        cameras, self.cells = self.cameras(), []
+        columns = 1
+        while columns * columns < len(cameras):
+            columns += 1
+        rows = max(1, -(-len(cameras) // columns))
+        wide, high = self.width() / columns, (self.height() - 28) / rows
+        for i, (key, tile) in enumerate(cameras):
+            cell = QRectF(i % columns * wide, i // columns * high, wide, high).adjusted(5, 5, -5, -5)
+            self.cells.append((cell, key))
+            feed = s.feeds.get(key)
+            picture = feed.image() if feed else QImage()
+            p.setPen(QColor("#aaaaaa"))
+            if picture.isNull():
+                p.drawText(cell, Qt.AlignCenter, feed.status() if feed else "Off")
+            else:
+                k = min(cell.width() / picture.width(), cell.height() / picture.height())
+                size = QRectF(0, 0, picture.width() * k, picture.height() * k)
+                size.moveCenter(cell.center())
+                p.drawImage(size, picture)
+            on_air, ready = key == s.program["main"], key == s.preview["main"]
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#e5484d" if on_air else "#22a55a" if ready else "#333333"), 4 if on_air or ready else 1))
+            p.drawRect(cell)
+            label = QRectF(cell.left() + 8, cell.bottom() - 32, cell.width() - 16, 24)
+            p.fillRect(label, QColor(0, 0, 0, 160))
+            p.setPen(QColor("#ffffff"))
+            state = "   ● ON AIR" if on_air else "   ● PREVIEW" if ready else ""
+            p.drawText(label.adjusted(8, 0, 0, 0), Qt.AlignVCenter, f"{tile.number}. {tile.use.toolTip()}{state}")
+        p.setPen(QColor("#888888"))
+        p.drawText(QRectF(0, self.height() - 26, self.width(), 24), Qt.AlignCenter,
+                   "Click: Preview   ·   Double-click: On air   ·   1–9: Preview   ·   Enter: Take   ·   "
+                   "M: other monitor   ·   Esc: close")
+
+    def at(self, point):
+        return next((key for cell, key in self.cells if cell.contains(point)), None)
+
+    def mousePressEvent(self, e):
+        key = self.at(e.position())
+        if key is not None and e.button() == Qt.LeftButton:
+            self.studio.to_preview(key)
+
+    def mouseDoubleClickEvent(self, e):
+        key = self.at(e.position())
+        if key is not None and e.button() == Qt.LeftButton:
+            self.studio.cut_to(key)
+
+    def keyPressEvent(self, e):
+        key = e.key()
+        if key == Qt.Key_Escape:
+            self.close()
+        elif key in (Qt.Key_Return, Qt.Key_Enter) and not e.isAutoRepeat():
+            self.studio.take()
+        elif Qt.Key_1 <= key <= Qt.Key_9:
+            for camera, tile in self.cameras():
+                if tile.number == key - Qt.Key_0:
+                    self.studio.to_preview(camera)
+        elif key == Qt.Key_M:                    # only when asked: the other screen may face the audience
+            screens = QGuiApplication.screens()
+            here = screens.index(self.screen()) if self.screen() in screens else 0
+            self.showNormal()
+            self.setGeometry(screens[(here + 1) % len(screens)].geometry())
+            self.showFullScreen()
+
+
+class LevelBar(QWidget):
+    """Left and right sound level, -60 to 0 dB."""
+
+    def __init__(self):
+        super().__init__()
+        self.levels = [-60.0, -60.0]
+        self.setFixedHeight(22)
+        self.setMinimumWidth(160)
+        self.setMaximumWidth(520)
+        self.setToolTip("Master audio. Green is good, yellow is loud, red will distort.")
+
+    def set_levels(self, levels):
+        self.levels = [max(new, old - 1.5) for new, old in zip(levels, self.levels)]    # falls gently
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        wide = self.width()
+        for row, level in enumerate(self.levels[:2]):
+            p.fillRect(0, row * 12, wide, 9, QColor("#262626"))
+            full = wide * min(1.0, max(0.0, (level + 60) / 60))
+            for start, end, colour in ((0, .67, "#3fd14f"), (.67, .85, "#f2c744"), (.85, 1, "#e5484d")):
+                if full > wide * start:
+                    p.fillRect(QRectF(wide * start, row * 12, min(full, wide * end) - wide * start, 9), QColor(colour))
 
 
 class Controller(QObject):
@@ -663,7 +793,7 @@ class Controller(QObject):
             return
         if self.window is None:
             self.build()
-        self.window.show()
+        self.window.showMaximized()
         self.window.raise_()
         self.window.activateWindow()
 
@@ -938,7 +1068,7 @@ class Controller(QObject):
                               place=self.place.currentText(), graphic_size=self.graphic_size.value(),
                               layout=self.layout_box.currentText(), lower_size=self.lower_size.value())
             if self.docks:
-                self.saved["dock_state_v2"] = bytes(self.window.saveState().toHex()).decode()
+                self.saved["dock_state_v3"] = bytes(self.window.saveState().toHex()).decode()
         self.main.store.setValue("studio_v1", json.dumps(self.saved))
 
     # ----- live -----
@@ -947,13 +1077,33 @@ class Controller(QObject):
         if main.proc:
             return
         if not main.key.text().strip():
-            self.message("Paste your Facebook stream key in the Controls panel of Camera & Live first.")
+            self.message("Paste your stream key in the Controls panel of Camera & Live first.")
             return
-        if QMessageBox.question(self.window, "Go live", "Start sending Program to Facebook?") == QMessageBox.Yes:
+        if QMessageBox.question(self.window, "Go live", f"Start sending Program to {main.platform_box.currentText()}?") == QMessageBox.Yes:
             main.start(True, ask=False)
 
     def record(self):
         self.main.start(False)
+
+    def camera_panel(self):
+        box = QWidget()
+        column = QVBoxLayout(box)
+        column.setContentsMargins(4, 4, 4, 4)
+        full = QPushButton("⛶")
+        full.setToolTip("See all cameras at once")
+        full.setAutoDefault(False)
+        full.clicked.connect(self.open_multiview)
+        column.addWidget(full, 0, Qt.AlignRight)
+        column.addWidget(self.camera_grid, 1)
+        self.multiview = None
+        return box
+
+    def open_multiview(self):
+        if self.multiview is None:
+            self.multiview = Multiview(self)
+        self.multiview.setGeometry(self.window.screen().geometry())
+        self.multiview.showFullScreen()
+        self.multiview.setFocus()
 
     # ----- the window -----
     def build(self):
@@ -1011,7 +1161,7 @@ class Controller(QObject):
         rows.addLayout(bar)
         bar = QHBoxLayout()
         bar.addStretch()
-        self.live_button = button("Go live on Facebook", self.go_live)
+        self.live_button = button("Go live", self.go_live)
         self.record_button = button("Record", self.record)
         self.stop_button = button("Stop", self.main.finish)
         self.preset_box = QComboBox()
@@ -1147,16 +1297,18 @@ class Controller(QObject):
             d.setWidget(widget)
             return d
         preview, program = dock("preview", "Preview", cards[0]), dock("program", "Program", cards[1])
-        panel, sources = dock("controls", "Controls", controls), dock("sources", "Cameras", self.camera_grid)
+        panel, sources = dock("controls", "Controls", controls), dock("sources", "Cameras", self.camera_panel())
         displays = dock("displays", "Displays", self.display_grid)
         tools = dock("tools", "Tools", tabs)
         every = [preview, program, panel, sources, displays, tools]
         by_name = {d.objectName(): d for d in every}
+        self.build_status_bar(w, every)
         self.arrange(by_name, *DEFAULT_LAYOUT)
         QTimer.singleShot(0, w, lambda: self.arrange(by_name, *DEFAULT_LAYOUT))   # sizes need a placed window
-        if self.saved.get("dock_state_v2"):
-            QTimer.singleShot(0, w, lambda state=self.saved["dock_state_v2"]:
+        if self.saved.get("dock_state_v3"):
+            QTimer.singleShot(0, w, lambda state=self.saved["dock_state_v3"]:
                               w.restoreState(QByteArray.fromHex(state.encode())))
+        QTimer.singleShot(0, w, self.apply_view)
         self.docks = every
 
         def preset(choice):
@@ -1166,6 +1318,7 @@ class Controller(QObject):
             elif choice == "My layout":
                 if self.saved.get("my_layout_v2"):
                     w.restoreState(QByteArray.fromHex(self.saved["my_layout_v2"].encode()))
+                    self.apply_view()
                 else:
                     self.message("Arrange the panels, then choose Save as My layout.")
             elif choice in PRESETS:
@@ -1255,6 +1408,75 @@ class Controller(QObject):
         w.resizeDocks(tops, widths, Qt.Horizontal)
         for column, sizes in zip(columns, heights):
             w.resizeDocks([docks[n] for n in column], sizes, Qt.Vertical)
+        self.apply_view()
+
+    # ----- timer, audio meter, and what to show -----
+    def build_status_bar(self, w, docks):
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(10, 6, 10, 6)
+        row.setSpacing(16)
+        self.clock_label = QLabel()
+        self.level_bar = LevelBar()
+        self.sound_note = QLabel()
+        self.sound_note.setStyleSheet("color:#e5484d;font-weight:700")
+        self.heard_at = time.monotonic()
+        view = QPushButton("View")
+        view.setAutoDefault(False)
+        menu = QMenu(view)
+        view.setMenu(menu)
+        self.parts = {"timer": self.clock_label, "audio": self.level_bar}
+        names = {"timer": "LIVE / REC timer", "audio": "Audio meter"}
+        for d in docks:
+            self.parts[d.objectName()], names[d.objectName()] = d, d.windowTitle()
+        hidden = set(self.saved.get("hidden", []))
+        for key, name in names.items():
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(key not in hidden)
+            action.toggled.connect(lambda on, k=key: self.show_part(k, on))
+        row.addWidget(self.clock_label)
+        row.addWidget(self.level_bar, 1)
+        row.addWidget(self.sound_note)
+        row.addStretch()
+        row.addWidget(view)
+        w.setMenuWidget(bar)                        # stays on top, whatever layout is chosen
+        self.update_status_bar()
+
+    def show_part(self, key, on):
+        hidden = set(self.saved.get("hidden", []))
+        hidden.discard(key) if on else hidden.add(key)
+        self.saved["hidden"] = sorted(hidden)
+        self.apply_view()
+        self.save()
+
+    def apply_view(self):
+        hidden = self.saved.get("hidden", [])
+        for key, part in getattr(self, "parts", {}).items():
+            part.setVisible(key not in hidden)
+
+    def update_status_bar(self):
+        main, now = self.main, time.monotonic()
+        levels = list(main.mixer.levels)
+        self.level_bar.set_levels(levels)
+        if not main.proc or max(levels) > -55:
+            self.heard_at = now
+        note = "NO SOUND" if now - self.heard_at > 10 else ""
+        if self.sound_note.text() != note:
+            self.sound_note.setText(note)
+        if not main.proc:
+            text, colour = "OFF AIR   00:00:00", "#555555"
+        elif main.mode == "LIVE" and not main.ready:
+            text, colour = "STARTING…", "#a66f00"
+        else:
+            seconds = int(now - main.since)
+            name = "REC" if main.mode != "LIVE" else "LIVE + REC" if main.cfg["keep"] else "LIVE"
+            text = f"● {name}   {seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+            colour = "#d32f2f"
+        if self.clock_label.text() != text:
+            self.clock_label.setText(text)
+            self.clock_label.setStyleSheet(f"background:{colour};color:white;font-size:20px;"
+                                           "font-weight:700;border-radius:6px;padding:4px 14px")
 
     def mirror_buttons(self):
         """Record and Stop look exactly like the ones in Camera & Live: red, timer, Saving…"""
@@ -1274,6 +1496,7 @@ class Controller(QObject):
         if not (self.window and self.window.isVisible()):
             return
         self.mirror_buttons()
+        self.update_status_bar()
         if moving or self.ticks % 2 == 0:
             self.preview_screen.update()
             self.program_screen.update()
@@ -1282,6 +1505,7 @@ class Controller(QObject):
             main = self.main
             live = bool(main.proc)
             self.live_button.setEnabled(not live)
+            self.live_button.setText(f"Go live on {main.platform_box.currentText()}")
             self.live_button.setStyleSheet("background:#d32f2f;color:white" if live and main.mode == "LIVE" else "")
             if time.monotonic() > self.note_until:
                 self.status.setText(main.status.text())

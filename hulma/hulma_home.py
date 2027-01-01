@@ -1,7 +1,7 @@
 """Hulma Creative Studio home: every project and imported file in one place, with a preview."""
 import hashlib, json, os, subprocess, threading, time
 from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QRect, QTimer, QUrl, Signal, QEvent
+from PySide6.QtCore import QSettings, Qt, QSize, QRect, QTimer, QUrl, Signal, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QColor, QDesktopServices, QPainter, QKeySequence, QPainterPath, QPen, QFont, QFontMetrics
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -268,35 +268,14 @@ class Home(QMainWindow):
         self.setWindowTitle("Hulma Creative Studio")
         self.resize(1280, 760)
         self.setAcceptDrops(True)
-        self.setStyleSheet(f"""
-QWidget{{background:{BG};color:{TEXT};font-family:"Segoe UI";font-size:13px}}
-QWidget#side,QWidget#preview{{background:{PANEL}}}
-QLabel{{background:transparent}}
-QLabel#brand{{font-size:19px;font-weight:700;letter-spacing:4px}}
-QLabel#heading{{font-size:26px;font-weight:600}}
-QLabel#title{{font-size:18px;font-weight:600}}
-QLabel#note{{color:{DIM}}}
-QLabel#screenText{{color:{DIM}}}
-QStackedWidget#screen{{background:{BG};border:1px solid {LINE};border-radius:12px}}
-QPushButton{{background:{RAISED};border:1px solid {LINE};border-radius:10px;padding:10px 18px;font-weight:600}}
-QPushButton:hover{{background:{HOVER};border-color:#3a3a44}}
-QPushButton#primary{{background:{WHITE};color:{BG};border-color:{WHITE}}}
-QPushButton#primary:hover{{background:#dcdce2}}
-QPushButton#primary:disabled{{background:{RAISED};color:{DIM};border-color:{LINE}}}
-QPushButton#danger{{background:#2a1215;color:#ff8a8f;border-color:#57232a}}
-QPushButton#danger:hover{{background:#8f2630;color:white}}
-QLineEdit{{background:{PANEL};border:1px solid {LINE};border-radius:10px;padding:9px 12px}}
-QLineEdit:focus{{border-color:#6b6b78}}
-QListWidget{{background:{BG};border:0;outline:0}}
-QListWidget#nav{{background:{PANEL}}}
-QListWidget#nav::item{{color:{DIM};padding:10px 12px;margin:2px 0;border-radius:10px}}
-QListWidget#nav::item:hover{{background:{RAISED};color:{TEXT}}}
-QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
+        self.colors = None
+        self.restyle()
         root = QWidget(); self.setCentralWidget(root)
         row = QHBoxLayout(root); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(0)
 
-        side = QWidget(objectName="side"); side.setFixedWidth(220); row.addWidget(side)
-        box = QVBoxLayout(side); box.setContentsMargins(14, 22, 14, 14); box.setSpacing(2)
+        side = self.side = QWidget(objectName="side"); row.addWidget(side)
+        self.frame_row = row
+        box = self.side_box = QVBoxLayout(side)
         box.addWidget(QLabel("HULMA", objectName="brand"))
         box.addWidget(QLabel("Creative Studio", objectName="note"))
         box.addSpacing(22)
@@ -305,6 +284,10 @@ QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
         self.nav = QListWidget(objectName="nav"); box.addWidget(self.nav, 1)
         for view in VIEWS:
             QListWidgetItem(view, self.nav).setData(Qt.UserRole, view)
+        look = QPushButton("⚙  Appearance"); box.addWidget(look)
+        menu = QMenu(look); look.setMenu(menu)
+        menu.addAction("Sidebar", lambda: self.apply_layout(False))
+        menu.addAction("Top bar", lambda: self.apply_layout(True))
 
         main = QVBoxLayout(); main.setContentsMargins(28, 22, 24, 16); row.addLayout(main, 1)
         main.setSpacing(16)
@@ -373,6 +356,7 @@ QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
         self.search.textChanged.connect(lambda _: self.fill())
         self.nav.currentRowChanged.connect(lambda _: self.fill())
         self.nav.setCurrentRow(0)
+        self.apply_layout(QSettings("Hulma", "Studio").value("topbar") == "yes")
 
     def entries(self):
         """(path, changed time) of everything, newest first."""
@@ -615,6 +599,58 @@ QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
         except OSError as error:
             return QMessageBox.warning(self, "Templates", str(error))
         self.launch(path)
+
+    def restyle(self):
+        """Follow the theme chosen in Tanghal Deck."""
+        global BG, PANEL, CARD, RAISED, HOVER, LINE, TEXT, DIM, WHITE
+        t = editor.app_theme()
+        if t:
+            BG, PANEL, CARD, RAISED, HOVER = t["BG"], t["PANEL"], t["CARD"], t["BTN"], t["BTN_HOVER"]
+            LINE, TEXT, DIM, WHITE = t["BORDER"], t["FG"], t["MUTED"], t["FG"]
+        if t == self.colors and self.styleSheet():
+            return
+        self.colors = t
+        self.setStyleSheet(f"""
+QWidget{{background:{BG};color:{TEXT};font-family:"Segoe UI";font-size:13px}}
+QWidget#side,QWidget#preview{{background:{PANEL}}}
+QLabel{{background:transparent}}
+QLabel#brand{{font-size:19px;font-weight:700;letter-spacing:4px}}
+QLabel#heading{{font-size:26px;font-weight:600}}
+QLabel#title{{font-size:18px;font-weight:600}}
+QLabel#note{{color:{DIM}}}
+QLabel#screenText{{color:{DIM}}}
+QStackedWidget#screen{{background:{BG};border:1px solid {LINE};border-radius:12px}}
+QPushButton{{background:{RAISED};border:1px solid {LINE};border-radius:10px;padding:10px 18px;font-weight:600}}
+QPushButton:hover{{background:{HOVER};border-color:{DIM}}}
+QPushButton#primary{{background:{WHITE};color:{BG};border-color:{WHITE}}}
+QPushButton#primary:hover{{background:{DIM}}}
+QPushButton#primary:disabled{{background:{RAISED};color:{DIM};border-color:{LINE}}}
+QPushButton#danger{{background:#2a1215;color:#ff8a8f;border-color:#57232a}}
+QPushButton#danger:hover{{background:#8f2630;color:white}}
+QLineEdit{{background:{PANEL};border:1px solid {LINE};border-radius:10px;padding:9px 12px}}
+QLineEdit:focus{{border-color:#6b6b78}}
+QListWidget{{background:{BG};border:0;outline:0}}
+QListWidget#nav{{background:{PANEL}}}
+QListWidget#nav::item{{color:{DIM};padding:10px 12px;margin:2px 0;border-radius:10px}}
+QListWidget#nav::item:hover{{background:{RAISED};color:{TEXT}}}
+QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
+    def changeEvent(self, e):
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.restyle()
+        super().changeEvent(e)
+
+    def apply_layout(self, top):
+        """The same buttons, as a sidebar or as a bar across the top."""
+        QSettings("Hulma", "Studio").setValue("topbar", "yes" if top else "no")
+        self.frame_row.setDirection(QBoxLayout.TopToBottom if top else QBoxLayout.LeftToRight)
+        self.side_box.setDirection(QBoxLayout.LeftToRight if top else QBoxLayout.TopToBottom)
+        self.side_box.setContentsMargins(*((20, 10, 20, 10) if top else (14, 22, 14, 14)))
+        self.side_box.setSpacing(10 if top else 2)
+        self.side.setMaximumSize(16777215 if top else 220, 72 if top else 16777215)
+        self.side.setMinimumWidth(0 if top else 220)
+        self.nav.setFlow(QListView.LeftToRight if top else QListView.TopToBottom)
+        self.nav.setMaximumHeight(50 if top else 16777215)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
     def new_project(self):
         folder = str(videos_folder())

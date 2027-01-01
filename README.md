@@ -40,16 +40,16 @@ On Windows with Python 3.12, double-click `build_exe.bat`. It produces `installe
 
 The installed Windows app checks GitHub Releases for a newer version at startup. The update prompt includes the release notes, and **Update Now** downloads the installer with a live byte/percentage indicator. The download is verified against the release SHA-256 checksum before installation. The existing Inno Setup installation progress window remains visible while the update is applied in place; the app then reopens automatically. After a successful update, a **What's New** window displays that release's notes once, on the next launch. You can also use **Check for Updates** in the main window. Saved lyrics, lyrics styles and settings are stored in `%APPDATA%\DisplayControl` and are not removed by an update.
 
-Publish releases with version tags such as `v1.1.37` so the updater can detect them. The release must include `TanghalDeck_Setup.exe` and its matching `.sha256` checksum.
+Publish releases with version tags such as `v1.1.38` so the updater can detect them. The release must include `TanghalDeck_Setup.exe` and its matching `.sha256` checksum.
 
 ## Publish a new version
 1. Update `APP_VERSION` in `app_version.py` and write the user-facing changes in `RELEASE_NOTES.md`.
 2. Commit and push the changes to `main`.
-3. Create and push the matching version tag (for this release, `v1.1.37`):
+3. Create and push the matching version tag (for this release, `v1.1.38`):
 ```
-git tag v1.1.37
+git tag v1.1.38
 git push origin main
-git push origin v1.1.37
+git push origin v1.1.38
 ```
 The **Build Windows installer** workflow builds the installer, packages the release notes, generates a SHA-256 checksum, and attaches the installer, checksum, and portable ZIP to the GitHub Release. The website in `docs/` always links to the newest release.
 

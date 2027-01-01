@@ -34,7 +34,7 @@ def install(studio, colors):
         bar.setStyleSheet(STYLE.substitute(colors))
         file = bar.addMenu("File")
         press(file, "Record", "Record")
-        press(file, "Go live on Facebook")
+        press(file, "Go live")
         file.addAction("Stop", studio.finish)
         file.addSeparator()
         press(file, "Recordings…", "Recordings")

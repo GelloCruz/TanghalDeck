@@ -279,6 +279,7 @@ DEFAULT_SETTINGS = {
     "ppt_remote_layout": "presenter",
     "timer_sound": True,
     "sidebar_width": 0,        # 0 = fit the logo and name
+    "nav_position": "side",    # "side" or "top"
     "timer_sound_file": "",
     "timer_volume": 80,
     "timer_style": TIMER_STYLES[0],
@@ -3678,8 +3679,8 @@ class App:
         dashboard_menu.install(self, sys.modules[__name__])     # packed first: stays at the top
         if not hasattr(self, "events"):
             self.events = event_tools.EventTools(self, DATA_DIR)
-        self.sidebar = sidebar.Sidebar(self, sys.modules[__name__])
-        self.sidebar.pack(side="left", fill="y")
+        self.sidebar = sidebar.build(self, sys.modules[__name__])
+        self.sidebar.pack(side="top" if self.sidebar.top else "left", fill="x" if self.sidebar.top else "y")
         if self.console():
             self.events.build_dock(r)               # operator console: cue list beside the sidebar
         self.page = ScrollFrame(r, on_width=self.on_page_width)
@@ -6170,6 +6171,7 @@ class App:
         c = page.inner
 
         v = dict(
+            nav_position=tk.StringVar(value=s.get("nav_position")),
             presentation_folder=tk.StringVar(value=s.get("presentation_folder")),
             media_folder=tk.StringVar(value=s.get("media_folder")),
             remember=tk.BooleanVar(value=s.get("remember_last_folder")),
@@ -6253,6 +6255,12 @@ class App:
                 v["timer_file"].set(os.path.abspath(p))
 
         f = section("Appearance")
+        tk.Label(f, text="Menu position", bg=CARD, fg=MUTED, anchor="w").pack(fill="x", padx=10)
+        nrow = tk.Frame(f, bg=CARD)
+        nrow.pack(fill="x", padx=10, pady=(0, 8))
+        for key, label in (("side", "Sidebar"), ("top", "Top bar")):
+            tk.Radiobutton(nrow, text=label, value=key, variable=v["nav_position"], bg=CARD, fg=FG, selectcolor=INPUT,
+                           activebackground=CARD, activeforeground=FG).pack(side="left", padx=(0, 18))
         tk.Label(f, text="Theme", bg=CARD, fg=MUTED, anchor="w").pack(fill="x", padx=10)
         trow = tk.Frame(f, bg=CARD)
         trow.pack(fill="x", padx=10, pady=(0, 8))
@@ -6421,6 +6429,7 @@ class App:
             before = (s.get("ui_font"), s.get("digits_font"), s.get("text_scale"))
             scale_value = next((n for n, label in SCALE_CHOICES if label == v["scale"].get()), 100)
             s.set("theme", v["theme"].get())
+            s.set("nav_position", v["nav_position"].get())
             s.set("ui_font", v["ui_font"].get() or DEFAULT_UI_FONT)
             s.set("digits_font", v["digits_font"].get() or DEFAULT_DIGITS_FONT)
             s.set("text_scale", scale_value)
@@ -6463,6 +6472,7 @@ class App:
     def apply_settings(self):
         s = self.settings
         live_theme.switch(self, sys.modules[__name__], theme_name(s.get("theme")))
+        sidebar.refresh(self, sys.modules[__name__])
         self.sound.set(s.get("timer_sound"))
         for key, box in getattr(self, "timer_pickers", []):
             box.set(s.get(key))

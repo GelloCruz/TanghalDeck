@@ -1,3 +1,20 @@
+# 1.1.38
+
+### Hulma Creative Studio
+- Added a Templates gallery: design templates and ready-to-use video edit combos.
+- Added a Sidebar or Top bar layout option, and the studio now follows the app theme.
+- Replaced the chat mascot with the TanghalDeck logo and its spinning orbit.
+
+### Dashboard
+- Added a Sidebar or Top bar menu option in Settings.
+- The sidebar now resizes while you drag it.
+
+### Live Production Studio
+- Added streaming choices: Facebook, YouTube, Twitch, TikTok, Instagram, Kick, X and custom RTMP.
+- Added a LIVE/REC timer, an audio meter and a View menu to show or hide parts.
+- Added a full-screen camera multiview, and camera tiles that resize with the number of cameras.
+- The studio now opens maximized.
+
 # 1.1.37
 
 ### Dedicated Workspaces

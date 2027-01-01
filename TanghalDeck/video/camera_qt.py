@@ -1149,6 +1149,19 @@ class AudioProcessingDialog(QDialog):
             setattr(channel, attr, float(value))
 
 
+# Where each platform receives video. "" = it gives every account its own server URL, so paste it.
+PLATFORMS = {
+    "Facebook": cl.FB_SERVER,
+    "YouTube": "rtmps://a.rtmps.youtube.com:443/live2",
+    "Twitch": "rtmps://ingest.global-contribute.live-video.net:443/app",
+    "TikTok": "",
+    "Instagram": "",
+    "Kick": "",
+    "X (Twitter)": "",
+    "Custom (RTMP)": "",
+}
+
+
 class Studio(Window):
     """Adds sound, lyrics, recording and live to the preview."""
     proc = None
@@ -1383,14 +1396,19 @@ class Studio(Window):
         self.server = QLineEdit(cl.FB_SERVER)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.Password)
-        self.key.setPlaceholderText("Facebook stream key")
+        self.platform_box = QComboBox()
+        self.platform_box.addItems(PLATFORMS)
+        self.platform_box.setCurrentText(str(self.store.value("platform", "Facebook")))
+        self.platform_box.currentTextChanged.connect(self.set_platform)
+        self.server.editingFinished.connect(self.save_server)
+        self.set_platform(self.platform_box.currentText())
         self.keep = Switch("Record while live")
         self.keep.on_color = "#22a55a"
         self.keep.setChecked(bool(self.cfg["keep"]))
-        for widget in (self.server, self.key, self.keep):
+        for widget in (self.platform_box, self.server, self.key, self.keep):
             side.addWidget(widget)
         self.buttons = []
-        for text, action in (("Go live on Facebook", lambda: self.start(True)),
+        for text, action in (("Go live", lambda: self.start(True)),
                              ("Record", lambda: self.start(False)), ("Stop", self.finish)):
             button = QPushButton(text)
             button.clicked.connect(action)
@@ -2123,9 +2141,9 @@ class Studio(Window):
             if not unpin and not self.proc:
                 if self.key.text().strip():
                     self.armed = (key, time.monotonic() + 6)
-                    message += " Click the red button to go live on Facebook."
+                    message += " Click the red button to go live."
                 else:
-                    message += " Paste your Facebook stream key to go live."
+                    message += " Paste your stream key to go live."
             self.status.setText(message)
         self.update_strip()
 
@@ -3052,6 +3070,19 @@ class Studio(Window):
             self.trim_mutes.append(mute)
             self.trim_meters.append(meter)
 
+    def set_platform(self, name):
+        preset = PLATFORMS.get(name, "")
+        self.server.setText(preset or str(self.store.value("server/" + name, "")))
+        self.server.setPlaceholderText(f"Paste the server URL from {name}")
+        self.key.clear()                      # one platform's key is never sent to another
+        self.key.setPlaceholderText(f"{name} stream key")
+        self.store.setValue("platform", name)
+
+    def save_server(self):
+        name = self.platform_box.currentText()
+        if not PLATFORMS.get(name):
+            self.store.setValue("server/" + name, self.server.text().strip())
+
     def start(self, live, retry=False, ask=True):
         if self.proc:
             return
@@ -3059,9 +3090,12 @@ class Studio(Window):
             self.retry_at, self.tries = 0.0, 0
         key = self.key.text().strip()
         if live and not key:
-            self.status.setText("Paste the stream key from Facebook Live Producer.")
+            self.status.setText(f"Paste the stream key from {self.platform_box.currentText()}.")
             return
-        if live and ask and not retry and QMessageBox.question(self, "Go live", "Start sending to Facebook?") != QMessageBox.Yes:
+        if live and not self.server.text().strip().lower().startswith(("rtmp://", "rtmps://")):
+            self.status.setText(f"Paste the server URL from {self.platform_box.currentText()} (starts with rtmp).")
+            return
+        if live and ask and not retry and QMessageBox.question(self, "Go live", f"Start sending to {self.platform_box.currentText()}?") != QMessageBox.Yes:
             return
         self.cfg.update(keep=self.keep.isChecked(), aspect=self.store.value("aspect", "16:9"))
         self.size = cl.output_size(self.cfg["size"], self.cfg["aspect"])

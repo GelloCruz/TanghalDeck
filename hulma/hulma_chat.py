@@ -18,6 +18,7 @@ import hulma_pig
 import hulma_voice
 from hulma_jobs import Job
 
+SPIN = 220                            # orbit speed, degrees per second
 VOICE = "fil-PH-BlessicaNeural"       # for a male voice: "fil-PH-AngeloNeural"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -347,11 +348,11 @@ class Chat(QObject):
         self.hover = QVariantAnimation(self); self.hover.setDuration(350)
         self.hover.setEasingCurve(QEasingCurve.OutCubic)
         self.hover.valueChanged.connect(self.animate)
-        self.level = 0.0
-        self.button.setFixedSize(96, 104); self.button.setIconSize(QSize(96, 104))
-        self.animate(0.0)
+        self.level = self.angle = self.last = self.intro_end = 0.0
+        self.button.setFixedSize(96, 96); self.button.setIconSize(QSize(96, 96))
+        self.show_logo()
         store = QSettings("Hulma", "Editor")
-        self.spots = {key: store.value(f"chat/{key}_spot") for key in ("button",)}
+        self.spots = {key: store.value(f"chat/{key}_logo") for key in ("button",)}
         self.grab, self.dragged = None, False
         self.button.installEventFilter(self); self.head.installEventFilter(self)
         self.button.setToolTip("Hulma (Ctrl+J). Drag to move.")
@@ -366,6 +367,8 @@ class Chat(QObject):
         ed.journal.model().rowsInserted.connect(self.added)
         ed.installEventFilter(self)
         self.button.show(); self.place()
+        QTimer.singleShot(400, self.spin_on_open)
+        self.guard = QTimer(self); self.guard.timeout.connect(self.keep_visible); self.guard.start(1000)
 
     # ----- spoken replies -----
     def hush(self):
@@ -524,17 +527,38 @@ class Chat(QObject):
         self.ed.ask.returnPressed.emit()      # send it right away
 
     def animate(self, level):
-        """0 is sitting, 1 is standing and waving."""
+        """Hover starts the orbit; only the clock below moves it, so the speed never changes."""
         self.level = level
-        if level > 0 and not self.clock.isActive():
-            self.clock.start(33)
-        elif level == 0:
-            self.clock.stop()
-        self.draw_pig()
+        if level > 0:
+            self.turn_orbit()
+
+    def turn_orbit(self):
+        if not self.clock.isActive():
+            self.last = time.monotonic()
+            self.clock.start(16)
 
     def draw_pig(self):
-        picture = hulma_pig.frame(self.level, time.monotonic(), 208)
-        self.button.setIcon(QIcon(picture))
+        now = time.monotonic()
+        angle = self.angle + SPIN * min(now - self.last, .05)     # degrees by real time passed
+        self.last = now
+        if angle >= 360 and now >= self.intro_end and not self.button.underMouse():
+            angle = 0                                             # finish the turn, then rest
+            self.clock.stop()
+        self.angle = angle % 360
+        self.show_logo()
+
+    def show_logo(self):
+        self.button.setIcon(QIcon(hulma_pig.frame(self.angle, 208)))
+
+    def spin_on_open(self):
+        self.intro_end = time.monotonic() + 2.5
+        self.turn_orbit()
+
+    def keep_visible(self):
+        """Panels built or moved later must not bury the button."""
+        self.button.show()
+        for widget in (self.box, self.peek, self.button):
+            widget.raise_()
 
     def added(self, _parent, first, last):
         items = [self.ed.journal.item(i) for i in range(first, last + 1)]
@@ -606,11 +630,11 @@ class Chat(QObject):
         elif kind == QEvent.MouseButtonRelease and self.grab:
             self.grab = None
             if self.dragged:
-                QSettings("Hulma", "Editor").setValue(f"chat/{key}_spot", widget.pos())
+                QSettings("Hulma", "Editor").setValue(f"chat/{key}_logo", widget.pos())
                 self.spots[key] = widget.pos()
         elif kind == QEvent.MouseButtonDblClick and obj is self.head:
             self.spots[key] = None
-            QSettings("Hulma", "Editor").remove(f"chat/{key}_spot")
+            QSettings("Hulma", "Editor").remove(f"chat/{key}_logo")
             self.place()
 
     def eventFilter(self, obj, e):
