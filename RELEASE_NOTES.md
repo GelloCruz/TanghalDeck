@@ -1,3 +1,14 @@
+# 1.1.39
+
+### Virtual Instruments
+- Previous/Next sound buttons (Page Up/Down), also assignable with MIDI Learn.
+- Instrument name on each track button.
+- Named setups, with one that can open together with TanghalDeck.
+- Four-panel layout, sample rate choice, instrument favorites and categories.
+- Browser remote: Instruments tab, with its own permission.
+- Mixer window: a strip per track with its own MIDI input, audio output, level and pan.
+- Output level meter and a darker theme with larger buttons.
+
 # 1.1.38
 
 ### Hulma Creative Studio

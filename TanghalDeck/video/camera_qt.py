@@ -11,6 +11,7 @@ import audio_bus_engine
 import audio_outputs
 import camera_bridge
 import camera_live as cl
+import combo_arrow
 import random
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QSpinBox
@@ -225,12 +226,11 @@ class Window(QWidget):
             lambda error, description, current=camera: self._camera_error(current, error, description))
         camera.activeChanged.connect(
             lambda active, current=camera: self._camera_active_changed(current, active))
-        # smooth first: 30 FPS or better, then the largest size up to 720p
-        good = [f for f in device.videoFormats()
-                if f.maxFrameRate() >= 29 and f.resolution().height() <= 720]
-        if good:
-            camera.setCameraFormat(max(good, key=lambda f: (f.resolution().height(),
-                                                            f.resolution().width())))
+        # smooth first; after a failure the next format is tried
+        from live_studio import camera_format
+        chosen = camera_format(device, getattr(self, "camera_format_step", 0))
+        if chosen is not None:
+            camera.setCameraFormat(chosen)
         self.session.setCamera(camera)
         camera.start()
 
@@ -249,6 +249,7 @@ class Window(QWidget):
         if camera is not self.camera:
             return
         message = str(description or error or "Camera capture failed")
+        self.camera_format_step = getattr(self, "camera_format_step", 0) + 1
         self._camera_status(f"Camera unavailable: {message}. Reconnecting…")
         try:
             camera.stop()
@@ -790,7 +791,8 @@ C = dict(BG="#090D16", CARD="#151D2B", FG="#E8EDF5", MUTED="#A3AFC2", ACCENT="#1
 def themed(text):
     light = QColor(C["BG"]).lightness() > 128
     on = dict(ON=C["ACCENT"], ON_TEXT=C["ON_ACCENT"]) if light else dict(ON="#22a55a", ON_TEXT="#ffffff")
-    return Template(text).substitute(C, **on)
+    sheet = Template(text).substitute(C, **on)
+    return sheet + combo_arrow.qss(C["FG"]) if "QComboBox" in sheet else sheet
 
 
 STRIP_STYLE = """
@@ -908,7 +910,7 @@ class Pedals(QDialog):
     def pedal(self, title, choices, current, chosen, knobs, lit):
         frame = QFrame(objectName="pedal")
         frame.setStyleSheet("QFrame#pedal{background:#3a3d42;border:2px solid #6b7078;border-radius:14px}"
-                            "QLabel{color:white}QComboBox{background:#111;color:white;padding:5px}")
+                            "QLabel{color:white}QComboBox{background:#111;color:white;padding:5px}" + combo_arrow.qss("#ffffff"))
         column = QVBoxLayout(frame)
         head = QLabel(f"<span style='color:{'#ff4052' if lit else '#555'}'>●</span>  {title}")
         head.setStyleSheet("font-size:22px;font-weight:700")
@@ -2662,7 +2664,52 @@ class Studio(Window):
                         box.addItem(f"Stereo {left + 1} + {left + 2}", pair)
             elif ch.count == 1 and item["pair"].count() > 1:
                 item["pair"].setCurrentIndex(0)
+        self.sync_instrument_strip()
         self.add_new_inputs()
+
+    def sync_instrument_strip(self):
+        """Fader, mute, solo and meter for the Virtual Instruments channel."""
+        channel = self.mixer.channels.get("instrument")
+        if channel is None:
+            return
+        strip = getattr(self, "instrument_strip", None)
+        if strip is None:
+            saved = self.cfg.setdefault("instrument_strip", {})
+            panel, column = self.make_strip("Instruments", "#7a5bb5")
+            panel.setFixedWidth(116)
+            readout = QLabel(alignment=Qt.AlignCenter)
+            meter = Meter("device/Virtual Instruments")
+            fader = QSlider(Qt.Vertical)
+            fader.setRange(-60, 12)
+            mute = QPushButton("M", objectName="mute")
+            solo = QPushButton("S", objectName="solo")
+
+            def gain(db):
+                saved["db"] = db
+                channel.gain = 0.0 if db <= -60 else 10 ** (db / 20)
+                readout.setText("off" if db <= -60 else f"{db:+d} dB")
+
+            def toggle(name, value):
+                saved[name] = value
+                setattr(channel, name, value)
+
+            fader.valueChanged.connect(gain)
+            fader.setValue(int(saved.get("db", 0)))
+            gain(fader.value())
+            mid, keys = QHBoxLayout(), QHBoxLayout()
+            mid.addWidget(fader)
+            mid.addWidget(meter)
+            for button, name in ((mute, "muted"), (solo, "solo")):
+                button.setCheckable(True)
+                button.toggled.connect(lambda value, name=name: toggle(name, bool(value)))
+                button.setChecked(bool(saved.get(name, False)))
+                keys.addWidget(button)
+            column.addWidget(readout)
+            column.addLayout(mid, 1)
+            column.addLayout(keys)
+            self.instrument_strip = strip = meter
+        strip.set_levels(channel.levels)
+        channel.levels = [max(-60.0, value - 4.0) for value in channel.levels]
 
     def scene_controls(self):
         found = {}

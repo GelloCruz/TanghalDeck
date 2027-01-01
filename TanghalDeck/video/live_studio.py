@@ -33,6 +33,17 @@ def new_state(main=""):
     # pip = (camera, x, y, width share)   lower = (name, line two, colour)   graphic = (file, place, size %)
 
 
+def camera_format(device, step=0):
+    """Format to try after `step` failures; None means let Windows choose."""
+    usable = [f for f in device.videoFormats() if f.maxFrameRate() >= 15 and f.resolution().height() <= 720]
+    usable.sort(key=lambda f: (f.maxFrameRate() >= 29, f.resolution().height(), f.resolution().width()),
+                reverse=True)
+    # after the first choice, prefer uncompressed: MJPEG needs a decoder that can run out of resources
+    rest = sorted(usable[1:], key=lambda f: "jpeg" in str(f.pixelFormat()).lower())
+    choices = [*usable[:1], *rest, None]
+    return choices[step % len(choices)]
+
+
 class Feed(QObject):
     """One open camera. The newest picture is converted only when somebody draws it."""
 
@@ -45,17 +56,16 @@ class Feed(QObject):
         self._image, self._stale = QImage(), False
         self.last = 0.0
         self.error = ""
-        self.tries = 0
+        self.tries = self.step = 0
         self.retry = QTimer(self, singleShot=True, timeout=self.start)
 
     def start(self):
         self.stop()
         self.error = ""
         camera = self.camera = QCamera(self.device)
-        good = [f for f in self.device.videoFormats()
-                if f.maxFrameRate() >= 29 and f.resolution().height() <= 720]
-        if good:
-            camera.setCameraFormat(max(good, key=lambda f: (f.resolution().height(), f.resolution().width())))
+        chosen = camera_format(self.device, self.step)
+        if chosen is not None:
+            camera.setCameraFormat(chosen)
         camera.errorOccurred.connect(self.failed)
         self.session, self.sink = QMediaCaptureSession(), QVideoSink()
         self.sink.videoFrameChanged.connect(self.receive)
@@ -71,6 +81,7 @@ class Feed(QObject):
     def failed(self, *details):
         self.error = str(details[-1] or "Camera error")
         self.tries += 1
+        self.step += 1
         self.retry.start(min(1500 * 2 ** min(self.tries - 1, 4), 15000))
 
     def image(self):

@@ -12,6 +12,57 @@ import threading
 import numpy as np
 
 
+def binary_path(path, windows=os.name == "nt"):
+    """On Windows pedalboard cannot open a .vst3 folder, only the file inside it."""
+    if windows:
+        inner = Path(path) / "Contents" / "x86_64-win" / Path(path).name
+        if inner.is_file():
+            return str(inner)
+    return str(path)
+
+
+def load_plugin_fast(path, instrument=None):
+    """pedalboard reads 1,000 values of every parameter while loading, which takes
+    minutes on big synths. Nothing is set at load time, so skip that; it still runs if asked later."""
+    import pedalboard
+    mixin = getattr(getattr(pedalboard, "_pedalboard", None), "_PythonExternalPluginMixin", None)
+    if mixin and not getattr(mixin, "_tanghal_fast", False):
+        original = mixin.__set_initial_parameter_values__
+
+        def only_when_given(self, values):
+            if values:
+                original(self, values)
+        mixin.__set_initial_parameter_values__ = only_when_given
+        set_attribute = mixin.__setattr__
+
+        def real_attributes_first(self, name, value):
+            # pedalboard takes any assignment (even raw_state, the saved sound) as a possible
+            # parameter name, and reads every parameter 1,000 times just to check.
+            built_in = getattr(type(self), name, None)
+            if hasattr(built_in, "__set__"):
+                built_in.__set__(self, value)
+            else:
+                set_attribute(self, name, value)
+        mixin.__setattr__ = real_attributes_first
+        mixin._tanghal_fast = True
+    file = binary_path(path)
+    try:
+        return pedalboard.load_plugin(file)
+    except ValueError as exc:
+        if "plugin_name" not in str(exc):
+            raise
+    # One file holding several plugins: take the first of the wanted kind.
+    first = None
+    for name in pedalboard.VST3Plugin.get_plugin_names_for_file(file):
+        plugin = pedalboard.load_plugin(file, plugin_name=name)
+        if instrument is None or bool(plugin.is_instrument) == instrument:
+            return plugin
+        first = first or plugin
+    if first is None:
+        raise ValueError(f"No plugin found in {path}")
+    return first
+
+
 def replace_channel_vst_chain(channel, chain):
     """Atomically replace a channel's VST chain and retire the previous chain."""
     with channel._vst_lock:
@@ -234,7 +285,7 @@ class VSTChain:
             if not path:
                 continue
             try:
-                plugin = load_plugin(path)
+                plugin = load_plugin_fast(path, instrument=False)
                 if not getattr(plugin, "is_effect", False):
                     raise ValueError("This VST3 is an instrument, not an audio effect.")
                 loaded.append({"path": path, "enabled": enabled, "plugin": plugin})

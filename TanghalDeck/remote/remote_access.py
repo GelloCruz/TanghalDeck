@@ -544,6 +544,13 @@ def control_app(app, data):
         if action == "message" and not text:
             raise ValueError("Type a message first.")
         app.show(mon, action, text if action == "message" else None)
+    elif op == "instrument" and action in ("next", "previous", "mute", "track"):
+        running = getattr(app, "instruments", None)
+        if running is None or running.poll() is not None:
+            raise ValueError("Open Virtual Instruments on the TanghalDeck computer first.")
+        message = f"{action}:{int(data.get('track') or 0)}"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+            out.sendto(message.encode(), ("127.0.0.1", 47817))
     elif op == "timer" and action == "toggle":
         app.toggle()
     elif op == "timer" and action == "reset":
@@ -591,6 +598,8 @@ def needed(data):
         return ("lyrics",)
     if op in ("bible", "bible_search"):
         return ("bible",)
+    if op == "instrument":
+        return ("instruments",)
     if op in ("timer", "ppt"):
         return (op,)
     if op == "media":

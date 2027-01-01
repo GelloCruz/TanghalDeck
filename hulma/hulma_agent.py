@@ -45,9 +45,24 @@ FREE = (("Gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/
         ("Groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b"))
 
 
+def custom_models():
+    """Models added in AI Setup: [{"name", "url", "model", "variable"}]."""
+    try:
+        return json.loads(QSettings("Hulma", "Editor").value("ai/custom", "[]"))
+    except (TypeError, ValueError):
+        return []
+
+
+def hidden_models():
+    """Built-in models the person deleted in AI Setup."""
+    return [x for x in str(QSettings("Hulma", "Editor").value("ai/hidden", "")).split(",") if x]
+
+
 def services():
+    added = [(m["name"], m["variable"], m["url"], m["model"]) for m in custom_models()]
     return [x for x in (*FREE, ("Claude", "ANTHROPIC_API_KEY", "https://api.anthropic.com/v1/messages",
-                                "claude-sonnet-5-6")) if os.environ.get(x[1])]
+                                "claude-sonnet-5-6"), *added)
+            if os.environ.get(x[1]) and x[0] not in hidden_models()]
 
 
 def ask(text, service, system=None):

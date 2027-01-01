@@ -34,6 +34,7 @@ class MIDIController:
         self.port = None
         self.port_name = None
         self.learner = None
+        self.raw = None  # instrument listener; returns True when it used the message
         self._proc = None
         self.error = ""
         self.lock = threading.Lock()
@@ -83,6 +84,8 @@ class MIDIController:
 
             def on_midi(handle, msg, instance, param1, param2):
                 if msg == MIM_DATA:
+                    if self.raw and not self.learner and self.raw(param1):
+                        return
                     message = parse(param1)
                     if message:
                         self._receive(message)

@@ -52,6 +52,28 @@ class DragDrop(QObject):
         tl.incoming = (bar.value() + self.view_x, *tl.incoming[1:])
         tl.update()
 
+    def fill_placeholders(self):
+        """Put the person's files into the template's slots, in order; cuts and effects stay."""
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        import hulma_design_templates as designs
+        ed = self.ed
+        files = QFileDialog.getOpenFileNames(ed, "Your photos or videos", "",
+                                             "Media (*.png *.jpg *.jpeg *.bmp *.webp *.mp4 *.mov *.mkv *.webm)")[0]
+        if not files:
+            return
+        try:
+            lengths = {f: designs.seconds(f) for f in files if f.lower().endswith(designs.VIDEO)}
+        except OSError as error:
+            return QMessageBox.warning(ed, "Media", str(error))
+        ed.remember()
+        slots = [c for c in ed.clips if "Your media " in str(c.get("path", ""))]
+        for n, clip in enumerate(slots):
+            path = files[n % len(files)]
+            length = clip["end"] - clip["start"]
+            clip.pop("keys", None)
+            clip.update(path=path, start=0.0, end=min(length, lengths.get(path, length)))
+        ed.refresh()
+
     def media_menu(self, pos):
         ed = self.ed
         if ed.busy():
@@ -66,11 +88,15 @@ class DragDrop(QObject):
         z_to_a = menu.addAction("Inverse Order (Z-A)")
         menu.addSeparator()
         delete = menu.addAction("Delete from media bin")
+        mine = menu.addAction("Palitan ang template placeholders ng media ko…")
+        mine.setEnabled(any("Your media " in str(c.get("path", "")) for c in ed.clips))
         for action in (every, a_to_z, z_to_a):
             action.setEnabled(library.count() > 0)
         delete.setEnabled(bool(library.selectedItems()) and not ed.pending)
         picked = menu.exec(library.viewport().mapToGlobal(pos))
-        if picked == add:
+        if picked == mine:
+            self.fill_placeholders()
+        elif picked == add:
             ed.import_media()                       # opens File Explorer
         elif picked == every:
             library.selectAll()

@@ -24,6 +24,7 @@ PERMISSIONS = {
     "timer": "Timer",
     "ppt": "PowerPoint",
     "screens": "Black screen, message and media",
+    "instruments": "Virtual instruments",
 }
 PIN_LENGTH = 6
 FAILURE_WINDOW = 300           # one device: MAX_FAILURES wrong PINs inside this...

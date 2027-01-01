@@ -276,6 +276,21 @@ def preview(t, index, tall=200):
     return QPixmap.fromImage(img)
 
 
+def placeholder(folder, n, W, H, t):
+    """A numbered "put your media here" picture."""
+    picture = QImage(W, H, QImage.Format_RGB32)
+    picture.fill(QColor(("#27303f", "#3a2f45", "#243b38", "#45342b")[(n - 1) % 4]))
+    p = QPainter(picture)
+    p.setPen(QColor("#ffffff"))
+    font = p.font(); font.setPixelSize(H // 16); p.setFont(font)
+    p.drawText(picture.rect().adjusted(0, H // 2, 0, 0), Qt.AlignCenter, f"Your media {n}")
+    p.end()
+    path = os.path.join(folder, f"Your media {n}.png")
+    if not picture.save(path):
+        raise OSError(f"Could not save {path}")
+    return path
+
+
 class Gallery(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
@@ -339,23 +354,23 @@ class Gallery(QDialog):
         item = self.grid.currentItem()
         if not item:
             return
-        if "look" in TEMPLATES[item.data(Qt.UserRole)] and not self.media:
-            self.choose()               # a video edit needs footage
-            if not self.media:
-                return
         super().accept()
 
-    def create(self, folder):
+    def create(self, folder, pick=None):
         """Write the artwork and the project file. Returns the project's path."""
-        t = TEMPLATES[self.grid.currentItem().data(Qt.UserRole)]
-        index = self.size_box.currentIndex()
+        if pick is None:
+            pick = (TEMPLATES[self.grid.currentItem().data(Qt.UserRole)], self.size_box.currentIndex(),
+                    self.title.text().strip(), self.sub.text().strip(), self.media)
+        t, index, title, sub, media = pick
         W, H = engine.SIZES[index]
         name, number = t["name"].replace("'", ""), 2
         while os.path.exists(os.path.join(folder, name + ".hulma")):
             name, number = f"{t['name']} {number}".replace("'", ""), number + 1
         assets = os.path.join(folder, name + " assets")
         os.makedirs(assets, exist_ok=True)
-        first = self.media[0] if self.media else ""
+        if "look" in t and not media:         # stand-ins, so the timeline is ready before any footage
+            media = [placeholder(assets, n, W, H, t) for n in range(1, 5)]
+        first = media[0] if media else ""
         video = "look" in t or first.lower().endswith(VIDEO)
         photo = None if video or not first else QImage(first)
         if photo is not None and photo.isNull():
@@ -365,12 +380,12 @@ class Gallery(QDialog):
             raise OSError(f"Could not save the design in {assets}")
         over = [dict(kind="image", path=art, text="", start=0.0, dur=5.0, x=0.0, y=0.0, scale=1.0)] if video else []
         data = dict(clips=[dict(path=first) if video else dict(path=art, start=0.0, end=5.0)],
-                    layers=over + layers(t, W, H, self.title.text().strip(), self.sub.text().strip()),
+                    layers=over + layers(t, W, H, title, sub),
                     sounds=[], music="", voiceover="", vertical=H > W, markers=[], scenes=[], duck=.75,
                     aspect=index, title=name)
         if "look" in t:                  # footage stays clean; only the words go on top
-            data["clips"] = edit(t, self.media)
-            data["layers"] = [dict(l, dur=3.0) for l in layers(t, W, H, self.title.text().strip(), "")]
+            data["clips"] = edit(t, media)
+            data["layers"] = [dict(l, dur=3.0) for l in layers(t, W, H, title, "")]
         path = os.path.join(folder, name + ".hulma")
         with open(path, "w", encoding="utf-8") as file:
             json.dump(data, file)

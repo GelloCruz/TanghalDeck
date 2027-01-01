@@ -17,6 +17,7 @@ import queue
 import random
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -33,6 +34,7 @@ import remote_admin_ui
 import remote_client
 import lyrics_transfer
 import midi_control
+import virtual_instrument
 import stage_display
 import event_tools
 import dashboard_menu
@@ -6053,6 +6055,8 @@ class App:
         tk.Label(pad, text="MIDI CONTROL", bg=CARD, fg=FG, font=(UI_FONT, 15, "bold")).pack(anchor="w")
         tk.Label(pad, text="Connect a MIDI keyboard or pad controller and assign its buttons to Tanghal Deck actions.",
                  bg=CARD, fg=MUTED, wraplength=510, justify="left").pack(anchor="w", pady=(4, 14))
+        self.btn(pad, "Virtual Instruments", lambda: open_instruments(self), primary=True,
+                 width=20).pack(anchor="w", pady=(0, 10))
         device = tk.StringVar()
         status = tk.StringVar(value="Disconnected")
         devices = midi_control.MIDIController.available_ports()
@@ -6105,7 +6109,7 @@ class App:
             learn_state["active"] = True
             self.midi.learner = learn_callback
             learned.set("Waiting… press the MIDI button or key you want to assign.")
-        self.btn(pad, "Learn MIDI button", learn, primary=True).pack(anchor="w", pady=5)
+        self.btn(pad, "Learn MIDI button", learn, primary=True, width=20).pack(anchor="w", pady=5)
         mapping_frame = tk.Frame(pad, bg=CARD); mapping_frame.pack(fill="both", expand=True, pady=(8, 4))
         tk.Label(mapping_frame, text="Saved mappings", bg=CARD, fg=FG, font=(UI_FONT, 10, "bold")).pack(anchor="w")
         mapping_text = tk.Text(mapping_frame, height=5, bg=INPUT, fg=FG, relief="flat", wrap="word")
@@ -6561,6 +6565,56 @@ def share_test_screens(app, proc, shown):
     app.root.after(1000, share_test_screens, app, proc, shown)
 
 
+def open_instruments(app):
+    """Plugins run in their own program, so a crashing plugin cannot close TanghalDeck."""
+    running = getattr(app, "instruments", None)
+    if running and running.poll() is None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as call:   # already open: bring it forward
+            call.settimeout(1.5)
+            try:
+                call.sendto(b"show", ("127.0.0.1", 47817))
+                call.recv(16)                   # it answers only when it is not stuck
+                return
+            except OSError:
+                pass
+        if messagebox.askyesno("Virtual Instruments", "Virtual Instruments is still loading or not responding.\n"
+                               "Close it? Then click the button again."):
+            running.closed_by_user = True
+            running.kill()
+        return
+    inbox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)    # pad actions sent back to us
+    try:
+        inbox.bind(("127.0.0.1", 47816))
+    except OSError:
+        pass
+    inbox.setblocking(False)
+    port = app.midi.port_name
+    app.midi.disconnect()                   # Windows lets only one program open a MIDI device
+    program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+    app.instruments = proc = subprocess.Popen(program + [
+        "--instruments", str(DATA_DIR), json.dumps({"BG": BG, "CARD": CARD, "FG": FG, "ACCENT": ACCENT,
+                                                    "TEXT": ACCENT_TXT, "FONT": UI_FONT})])
+
+    def watch():
+        try:
+            while True:
+                action = inbox.recv(4096).decode("utf-8", "replace")
+                if action in [str(a) for a in app.midi.mappings.values()]:
+                    app._midi_action(action)
+        except OSError:
+            pass
+        if proc.poll() is None:
+            app.root.after(50, watch)
+            return
+        inbox.close()
+        if port:
+            app.midi.connect(port)
+        if proc.returncode and not getattr(proc, "closed_by_user", False):
+            messagebox.showwarning("Virtual Instruments",
+                                   "Virtual Instruments stopped unexpectedly. TanghalDeck is still running.")
+    watch()
+
+
 def open_camera(app):
     """The camera window runs as its own program, so neither window can freeze the other."""
     program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
@@ -6585,6 +6639,9 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TanghalDeck.App")
         except Exception:
             pass
+    if sys.argv[1:2] == ["--instruments"]:
+        virtual_instrument.run(Path(sys.argv[2]) / "midi.json")
+        sys.exit(0)
     if sys.argv[1:2] == ["--camera"]:
         import camera_qt
         name = Settings(SETTINGS_FILE).get("theme")
@@ -6600,7 +6657,10 @@ if __name__ == "__main__":
     try:
         import window_buttons
         window_buttons.install_tk()
-        App().root.mainloop()
+        app = App()
+        if (DATA_DIR / "setups" / "startup.txt").exists():
+            app.root.after(2000, lambda: open_instruments(app))
+        app.root.mainloop()
     except BaseException as exc:
         import traceback
         text = traceback.format_exc()

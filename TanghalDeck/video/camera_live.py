@@ -817,6 +817,15 @@ class Mixer:
         self.volume = 1.0                                                  # master fader
         self.delay, self.backlog = 0, collections.deque()                  # delay is in 20 ms blocks
         threading.Thread(target=self.run, daemon=True).start()
+        import mixer_link
+        mixer_link.serve(self, self._instrument_channel)
+
+    def _instrument_channel(self):
+        channel = Channel("", False, self.errors if self.errors is not None else [])
+        channel.name, channel.alive = "Virtual Instruments", True
+        channel.anti_feedback = False       # not a microphone
+        channel.to_master = False           # the player already hears the instrument window's output
+        return channel
 
     def channel_snapshot(self):
         with self.channel_lock:

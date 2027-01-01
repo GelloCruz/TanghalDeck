@@ -1,4 +1,5 @@
-"""Practice band for trying amps and effects. Plays on the speakers only; it is not part of the live mixer."""
+﻿"""Practice band for trying amps and effects. Plays on the speakers only; it is not part of the live mixer."""
+import _paths  # noqa: F401
 import json, math, subprocess, threading
 from types import SimpleNamespace
 
@@ -130,9 +131,9 @@ class TestBand(QDialog):
             track.check, track.box, track.slider = check, box, volume
             for col, widget in enumerate((check, box, edit, volume)):
                 grid.addWidget(widget, row, col)
-        self.play = QPushButton("▶ Play test band", autoDefault=False)
+        self.play = QPushButton("â–¶ Play test band", autoDefault=False)
         self.play.clicked.connect(lambda: self.stop() if self.running else self.start())
-        load = QPushButton("Use my own backing track…", autoDefault=False)
+        load = QPushButton("Use my own backing trackâ€¦", autoDefault=False)
         load.clicked.connect(self.load_file)
         default = QPushButton("Default", autoDefault=False)
         default.clicked.connect(self.reset)
@@ -322,10 +323,10 @@ class TestBand(QDialog):
             box.setMinimumContentsLength(4)
             box.view().setMinimumWidth(160)
             column.addWidget(box)
-        button("Knobs…", lambda: self.open_knobs(name, effect))
+        button("Knobsâ€¦", lambda: self.open_knobs(name, effect))
 
         presets = QComboBox(objectName="preset")
-        presets.addItems(["Preset…", *self.studio.all_presets()])
+        presets.addItems(["Presetâ€¦", *self.studio.all_presets()])
         presets.setMinimumContentsLength(4)
         presets.view().setMinimumWidth(150)
 
@@ -336,7 +337,7 @@ class TestBand(QDialog):
                 track.set(attr, value)
         presets.activated.connect(apply_preset)
         column.addWidget(presets)
-        button("＋ Preset", lambda: self.save_preset(name))
+        button("ï¼‹ Preset", lambda: self.save_preset(name))
 
         def follow():                                       # shows changes made by presets and dialogs
             panel.eq.sync()
@@ -368,7 +369,7 @@ class TestBand(QDialog):
         studio, dsp = self.studio, self.tracks[name].dsp
         text, ok = QInputDialog.getText(self.window_of_mixer(), "New preset", "Preset name:")
         title = text.strip()
-        if not ok or not title or title in studio.PRESETS or title == "Preset…":
+        if not ok or not title or title in studio.PRESETS or title == "Presetâ€¦":
             return
         presets = studio.cfg.setdefault("presets", {})
         if title in presets and QMessageBox.question(
@@ -407,6 +408,6 @@ class TestBand(QDialog):
 
     def check(self):
         self.sync_strips()
-        self.play.setText("■ Stop" if self.running else "▶ Play test band")
+        self.play.setText("â–  Stop" if self.running else "â–¶ Play test band")
         if self.error:
             self.status.setText(self.error)

@@ -17,7 +17,7 @@ LIBRARY = FOLDER / "library.json"
 KINDS = {"Videos": (".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".m4v"),
          "Images": (".png", ".jpg", ".jpeg", ".bmp", ".webp"),
          "Audio": (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")}
-VIEWS = ("All", "Projects", *KINDS)
+VIEWS = ("Home", "All", "Projects", *KINDS)
 META = Qt.UserRole + 1          # "Project  ·  Dec 31, 2026" under a card's name
 
 # Home palette: true black canvas, graphite surfaces, white for the main action.
@@ -294,10 +294,13 @@ class Home(QMainWindow):
         top = QHBoxLayout(); top.setSpacing(10); main.addLayout(top)
         self.heading = QLabel(objectName="heading"); top.addWidget(self.heading, 1)
         self.search = QLineEdit(placeholderText="Search", minimumWidth=180, maximumWidth=260)
-        top.addWidget(self.search); top.addSpacing(10)
+        top.addWidget(self.search)
+        top.addStretch(0)       # keeps the buttons on the right when the title and search are hidden
         for text, fn, name in (("Import media", self.import_files, ""), ("Open…", self.browse, ""),
                                ("+  New project", self.new_project, "primary")):
-            button = QPushButton(text, objectName=name); button.clicked.connect(fn); top.addWidget(button)
+            button = QPushButton(text, objectName=name); button.clicked.connect(fn)
+            button.setProperty("compact", True)
+            top.addWidget(button); button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.note = QLabel(objectName="note"); main.addWidget(self.note)
         selection_bar = QHBoxLayout(); main.addLayout(selection_bar)
         self.select_all_button = QPushButton("Select all")
@@ -326,6 +329,8 @@ class Home(QMainWindow):
         self.cards.currentItemChanged.connect(lambda item, _: self.show_preview(item))
         self.cards.itemActivated.connect(self.picked)          # double-click or Enter
         main.addWidget(self.cards, 1)
+        from hulma_discover import Discover
+        self.discover = Discover(self); main.addWidget(self.discover, 1)
 
         self.preview = QWidget(objectName="preview"); self.preview.setFixedWidth(340); row.addWidget(self.preview)
         box = QVBoxLayout(self.preview); box.setContentsMargins(20, 16, 20, 20); box.setSpacing(10)
@@ -378,7 +383,13 @@ class Home(QMainWindow):
         self.listed = self.entries()
         for i, name in enumerate(VIEWS):
             count = sum(name == "All" or kind_of(p) == name for p, _ in self.listed)
-            self.nav.item(i).setText(f"{name}  ({count})")
+            self.nav.item(i).setText(name if name == "Home" else f"{name}  ({count})")
+        front = view == "Home"
+        self.discover.setVisible(front)
+        for widget in (self.cards, self.heading, self.note, self.search, self.select_all_button):
+            widget.setVisible(not front)
+        if front:
+            return
         self.heading.setText(view)
         text = self.search.text().lower()
         shown = [(p, t) for p, t in self.listed
@@ -633,12 +644,14 @@ QListWidget{{background:{BG};border:0;outline:0}}
 QListWidget#nav{{background:{PANEL}}}
 QListWidget#nav::item{{color:{DIM};padding:10px 12px;margin:2px 0;border-radius:10px}}
 QListWidget#nav::item:hover{{background:{RAISED};color:{TEXT}}}
-QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
-    def changeEvent(self, e):
-        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
-            self.restyle()
-        super().changeEvent(e)
-
+QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}
+QLabel#hero{{font-size:34px;font-weight:700}}
+QLineEdit#ask{{border-radius:22px;padding:22px 24px;font-size:16px}}
+QPushButton[compact="true"]{{padding:6px 12px;border-radius:8px}}
+QPushButton#chip{{padding:7px 16px;border-radius:16px}}
+QPushButton#chip:checked{{background:{WHITE};color:{BG}}}
+QPushButton#feature{{background:{CARD};text-align:left;padding:18px;border-radius:14px}}
+QPushButton#feature:hover{{background:{HOVER}}}""")
     def apply_layout(self, top):
         """The same buttons, as a sidebar or as a bar across the top."""
         QSettings("Hulma", "Studio").setValue("topbar", "yes" if top else "no")
@@ -678,7 +691,8 @@ QListWidget#nav::item:selected{{background:{HOVER};color:{WHITE}}}""")
         QTimer.singleShot(300, then)
 
     def changeEvent(self, event):
-        if (event.type() == event.Type.ActivationChange and self.isActiveWindow()
-                and self.listed is not None and self.entries() != self.listed):
-            self.fill()             # show what was saved or imported in the editor
+        if event.type() == event.Type.ActivationChange and self.isActiveWindow():
+            self.restyle()          # follow a theme changed in TanghalDeck
+            if self.listed is not None and self.entries() != self.listed:
+                self.fill()         # show what was saved or imported in the editor
         super().changeEvent(event)

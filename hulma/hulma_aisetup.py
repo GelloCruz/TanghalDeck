@@ -1,19 +1,23 @@
 """Set up the AI that writes hooks and badges, from inside Hulma: paste a free key, or get a local model."""
+import json
 import os
+import uuid
 
 from PySide6.QtCore import QSettings, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
-                               QVBoxLayout)
+                               QMessageBox, QVBoxLayout, QWidget)
 
 import hulma_agent as agent
 import hulma_ai_runtime as runtime
 from hulma_jobs import Job
 
-KEYS = (("GEMINI_API_KEY", "Gemini (libre)", "https://aistudio.google.com/apikey"),
-        ("GROQ_API_KEY", "Groq (libre)", "https://console.groq.com/keys"),
-        ("ANTHROPIC_API_KEY", "Claude (may bayad)", "https://console.anthropic.com/settings/keys"))
+KEYS = (("GEMINI_API_KEY", "Gemini (free)", "https://aistudio.google.com/apikey"),
+        ("GROQ_API_KEY", "Groq (free)", "https://console.groq.com/keys"),
+        ("ANTHROPIC_API_KEY", "Claude (paid)", "https://console.anthropic.com/settings/keys"))
 MODEL = "qwen2.5:3b"
+PRESETS = (("OpenAI", "https://api.openai.com/v1"), ("OpenRouter", "https://openrouter.ai/api/v1"),
+           ("DeepSeek", "https://api.deepseek.com"), ("Mistral", "https://api.mistral.ai/v1"), ("Custom", ""))
 _ours = {}                      # keys this module put in the environment
 
 
@@ -23,7 +27,7 @@ def store():
 
 def load():
     """Put saved keys where the rest of Hulma looks for them. A key already set on the PC wins."""
-    for variable, _, _ in KEYS:
+    for variable in [k[0] for k in KEYS] + [m["variable"] for m in agent.custom_models()]:
         saved = store().value(f"ai/{variable}", "")
         if saved and not os.environ.get(variable):
             os.environ[variable] = _ours[variable] = saved
@@ -38,6 +42,76 @@ def save(variable, key):
         store().remove(f"ai/{variable}")
         if _ours.pop(variable, None):
             os.environ.pop(variable, None)
+
+
+def add_model(name, url, model, key):
+    """Save one more OpenAI-compatible model. Returns why it cannot be added, or ""."""
+    name, url, model, key = (x.strip() for x in (name, url, model, key))
+    if not all((name, url, model, key)):
+        return "Fill in all four fields."
+    taken = ["gemini", "groq", "claude", "ollama", "auto"] + [m["name"].lower() for m in agent.custom_models()]
+    if name.lower() in taken:
+        return "That name is already used."
+    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        return "The address must start with https:// (http:// only for this PC)."
+    url = url.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url += "/chat/completions"
+    variable = f"HULMA_KEY_{uuid.uuid4().hex.upper()}"
+    models = agent.custom_models() + [dict(name=name, url=url, model=model, variable=variable)]
+    store().setValue("ai/custom", json.dumps(models))
+    save(variable, key)
+    return ""
+
+
+def remove_model(variable):
+    store().setValue("ai/custom", json.dumps([m for m in agent.custom_models() if m["variable"] != variable]))
+    save(variable, "")
+
+
+def set_hidden(names):
+    store().setValue("ai/hidden", ",".join(names))
+
+
+def close_button(name):
+    button = QPushButton("✕")
+    button.setFixedWidth(32); button.setToolTip(f"Delete {name}"); button.setAccessibleName(f"Delete {name}")
+    button.setAutoDefault(False)
+    return button
+
+
+class AddModel(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Add Model")
+        self.setMinimumWidth(440)
+        box = QVBoxLayout(self)
+        form = QFormLayout(); box.addLayout(form)
+        provider = QComboBox()
+        for title, url in PRESETS:
+            provider.addItem(title, url)
+        self.name, self.url, self.model, self.key = (QLineEdit() for _ in range(4))
+        self.model.setPlaceholderText("model ID from the provider")
+        self.key.setEchoMode(QLineEdit.Password)
+        for title, field in (("Provider", provider), ("Name", self.name), ("API address", self.url),
+                             ("Model", self.model), ("API key", self.key)):
+            form.addRow(title, field)
+
+        def picked(_=None):
+            custom = provider.currentText() == "Custom"
+            self.name.setText("" if custom else provider.currentText())
+            self.url.setText(provider.currentData())
+        provider.currentIndexChanged.connect(picked); picked()
+        row = QHBoxLayout(); box.addLayout(row); row.addStretch()
+        for title, action in (("Add", self.add), ("Cancel", self.reject)):
+            b = QPushButton(title); b.clicked.connect(action); row.addWidget(b)
+
+    def add(self):
+        why = add_model(self.name.text(), self.url.text(), self.model.text(), self.key.text())
+        if why:
+            QMessageBox.warning(self, "Add Model", why)
+        else:
+            self.accept()
 
 
 def test():
@@ -68,7 +142,7 @@ class Dialog(QDialog):
                       "• Ollama: free and stays on your PC, but the download is large.\n"
                       "The key is saved on this PC without encryption.")
         note.setWordWrap(True); box.addWidget(note)
-        form = QFormLayout(); box.addLayout(form)
+        form = self.form = QFormLayout(); box.addLayout(form)
         self.fields = {}
         for variable, title, page in KEYS:
             row = QHBoxLayout()
@@ -78,14 +152,21 @@ class Dialog(QDialog):
             get = QPushButton("Get a key")
             get.clicked.connect(lambda _=False, url=page: QDesktopServices.openUrl(QUrl(url)))
             row.addWidget(field, 1); row.addWidget(get)
+            name = title.split()[0]
+            drop = close_button(name)
+            drop.clicked.connect(lambda _=False, n=name, v=variable: self.delete_builtin(n, v))
+            row.addWidget(drop)
             form.addRow(title, row)
+        self.added = QVBoxLayout(); box.addLayout(self.added)
+        buttons = QHBoxLayout(); box.addLayout(buttons)
+        add = QPushButton("+  Add Model"); add.clicked.connect(self.add_model); buttons.addWidget(add)
+        self.restore = QPushButton("Restore deleted defaults"); self.restore.clicked.connect(self.restore_defaults)
+        buttons.addWidget(self.restore); buttons.addStretch()
+        pick = QFormLayout(); box.addLayout(pick)
         self.chat = QComboBox()
-        for title, value in (("Auto (online muna, Ollama kung pumalya)", "auto"), ("Gemini", "Gemini"),
-                             ("Groq", "Groq"), ("Claude", "Claude"), ("Ollama (sa PC mo)", "Ollama")):
-            self.chat.addItem(title, value)
-        self.chat.setCurrentIndex(max(0, self.chat.findData(store().value("ai/chat", "auto"))))
         self.chat.currentIndexChanged.connect(lambda _: store().setValue("ai/chat", self.chat.currentData()))
-        form.addRow("Sasagot sa chat", self.chat)
+        pick.addRow("Chat replies from", self.chat)
+        self.show_models()
         self.pull = QPushButton(f"Download the local model ({MODEL}, about 2 GB)")
         self.pull.clicked.connect(self.download); box.addWidget(self.pull)
         self.bar = QProgressBar(); self.bar.hide(); box.addWidget(self.bar)
@@ -96,10 +177,60 @@ class Dialog(QDialog):
             b = QPushButton(title); b.clicked.connect(action); row.addWidget(b)
         self.stop = None
 
+    def show_models(self):
+        """List the added models and offer them in the chat picker."""
+        while self.added.count():
+            old = self.added.takeAt(0).widget()
+            old.hide(); old.deleteLater()
+        models = agent.custom_models()
+        for m in models:
+            line = QWidget(); row = QHBoxLayout(line); row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(QLabel(f"{m['name']}  ({m['model']})"), 1)
+            drop = close_button(m["name"])
+            drop.clicked.connect(lambda _=False, n=m["name"], v=m["variable"]: self.delete_added(n, v))
+            row.addWidget(drop); self.added.addWidget(line)
+        hidden = agent.hidden_models()
+        for i, (_, title, _) in enumerate(KEYS):
+            self.form.setRowVisible(i, title.split()[0] not in hidden)
+        self.restore.setVisible(bool(hidden))
+        picked = store().value("ai/chat", "auto")
+        self.chat.blockSignals(True); self.chat.clear()
+        for title, value in (("Auto (online first, Ollama if that fails)", "auto"), ("Gemini", "Gemini"),
+                             ("Groq", "Groq"), ("Claude", "Claude"), *((m["name"], m["name"]) for m in models),
+                             ("Ollama (on your PC)", "Ollama")):
+            if value not in hidden:
+                self.chat.addItem(title, value)
+        self.chat.setCurrentIndex(max(0, self.chat.findData(picked)))
+        self.chat.blockSignals(False)
+        store().setValue("ai/chat", self.chat.currentData())
+
+    def confirm_delete(self, name):
+        return QMessageBox.question(self, "Delete model", f"Delete {name} and its saved key?") == QMessageBox.Yes
+
+    def delete_added(self, name, variable):
+        if self.confirm_delete(name):
+            remove_model(variable)
+            self.show_models()
+
+    def delete_builtin(self, name, variable):
+        if self.confirm_delete(name):
+            self.fields[variable].clear()
+            save(variable, "")
+            set_hidden(agent.hidden_models() + [name])
+            self.show_models()
+
+    def restore_defaults(self):
+        set_hidden([])
+        self.show_models()
+
+    def add_model(self):
+        if AddModel(self).exec() == QDialog.Accepted:
+            self.show_models()
+
     def check(self):
         for variable, field in self.fields.items():
             save(variable, field.text())
-        self.status.setText("Sinusubukan…")
+        self.status.setText("Testing…")
         job = self.stop = Job()
 
         def work():

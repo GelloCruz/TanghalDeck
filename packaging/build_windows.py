@@ -30,6 +30,7 @@ COLLECT_ALL = (
     "soundcard",
     "sounddevice",
     "_sounddevice_data",
+    "pedalboard",
     "ffpyplayer",
 )
 HIDDEN_IMPORTS = (

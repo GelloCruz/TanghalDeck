@@ -86,14 +86,10 @@ Write every text in plain words only: no HTML tags and no Markdown.
 Use only these actions. Put what none of them can do in "cannot"."""
 
 
-CHAT_AIS = ("Gemini", "Groq", "Claude", "Ollama")
-
-
 def chat_order():
     """The AIs to try for a chat message: the one picked in AI Setup first, the rest as backup."""
     picked = QSettings("Hulma", "Editor").value("ai/chat", "auto")
-    ready = {service[0] for service in hulma_agent.services()} | {"Ollama"}
-    order = [name for name in CHAT_AIS if name in ready]
+    order = [service[0] for service in hulma_agent.services()] + ["Ollama"]
     if picked in order:
         order.remove(picked)
         order.insert(0, picked)
@@ -101,7 +97,7 @@ def chat_order():
 
 
 def cloud_chat(words, system, past, name):
-    """Ask one online service (Gemini, Groq or Claude) whose API key is set."""
+    """Ask one online service (built in or added in AI Setup) whose API key is set."""
     _, variable, url, model = next(s for s in hulma_agent.services() if s[0] == name)
     key = os.environ[variable]
     turns = [*past, {"role": "user", "content": words}]

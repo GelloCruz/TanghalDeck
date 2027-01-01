@@ -299,3 +299,45 @@ class NativeVSTChainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_multi_plugin_file_picks_the_wanted_kind(monkeypatch):
+    import sys
+    import types
+    import vst_host
+
+    def load(path, plugin_name=None):
+        if plugin_name is None:
+            raise ValueError('pass a "plugin_name" parameter')
+        return types.SimpleNamespace(name=plugin_name, is_instrument=plugin_name == "Synth")
+    fake = types.SimpleNamespace(load_plugin=load, VST3Plugin=types.SimpleNamespace(
+        get_plugin_names_for_file=lambda path: ["Echo", "Synth"]))
+    monkeypatch.setitem(sys.modules, "pedalboard", fake)
+    assert vst_host.load_plugin_fast("shell.vst3", instrument=True).name == "Synth"
+    assert vst_host.load_plugin_fast("shell.vst3", instrument=False).name == "Echo"
+
+
+def test_scan_keeps_the_result_when_the_helper_hangs(monkeypatch):
+    import json
+    import subprocess
+    from pathlib import Path
+    import plugin_manager
+
+    def hangs(command, timeout):
+        Path(command[-1]).write_text(json.dumps({"kind": "instrument", "manufacturer": "", "error": ""}))
+        raise subprocess.TimeoutExpired(command, timeout)
+    monkeypatch.setattr(plugin_manager.subprocess, "run", hangs)
+    assert plugin_manager.scan_one("drums.vst3")["kind"] == "instrument"
+
+
+def test_rescan_keeps_an_instrument_opened_with_browse(monkeypatch, tmp_path):
+    import plugin_manager
+    import vst_host
+
+    file = tmp_path / "Mine.vst3"
+    file.write_bytes(b"x")
+    monkeypatch.setattr(vst_host, "scan_vst3_plugins", lambda folders=(): [])
+    manager = plugin_manager.Manager(tmp_path / "plugins.json")
+    manager.remember(str(file))
+    manager.scan()
+    assert [i["name"] for i in manager.instruments()] == ["Mine"]

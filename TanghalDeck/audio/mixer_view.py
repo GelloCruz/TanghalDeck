@@ -745,7 +745,11 @@ def install(studio, header, strips):
             studio.save()
 
         def add_plugin():
-            path = QFileDialog.getExistingDirectory(dialog, "Choose a VST3 plugin bundle", "C:/Program Files/Common Files/VST3")
+            start = "C:/Program Files/Common Files/VST3"
+            if QMessageBox.question(dialog, "VST3", "Is the plugin a single .vst3 file?\n(Choose No if it is a .vst3 folder.)") == QMessageBox.Yes:
+                path = QFileDialog.getOpenFileName(dialog, "Choose a VST3 plugin", start, "VST3 (*.vst3)")[0]
+            else:
+                path = QFileDialog.getExistingDirectory(dialog, "Choose a VST3 plugin folder", start)
             if not path:
                 return
             if not path.lower().endswith(".vst3"):
