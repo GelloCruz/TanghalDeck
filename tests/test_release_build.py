@@ -25,7 +25,7 @@ class ReleaseBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             host = Path(folder) / "tanghaldeck_vst3_host.exe"
             host.write_bytes(b"MZ")
-            app = Path(folder) / "DisplayControl"
+            app = Path(folder) / "TanghalDeck"
             with patch.object(build_windows, "NATIVE_HOST", host), patch.object(build_windows, "APP_DIST", app):
                 build_windows.stage_native_host()
             self.assertTrue((app / "_internal" / host.name).is_file())

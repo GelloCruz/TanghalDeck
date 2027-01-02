@@ -1,3 +1,12 @@
+# 1.1.41
+
+### Application Branding and Installation
+- Renamed the Windows application executable from `DisplayControl.exe` to `TanghalDeck.exe`.
+- Changed the installation directory to `%LOCALAPPDATA%\Programs\TanghalDeck`.
+- Updated PyInstaller and installer packaging paths to use the TanghalDeck application name.
+- Added a verified migration process for existing installations in `Display Control`.
+- Preserved existing user settings and data in `%APPDATA%\DisplayControl`.
+- Retained the existing application identifier for installation compatibility.
 # 1.1.40
 
 ### PowerPoint Remote

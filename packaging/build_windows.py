@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_ROOT = ROOT / "dist"
-APP_DIST = DIST_ROOT / "DisplayControl"
+APP_DIST = DIST_ROOT / "TanghalDeck"
 PORTABLE_ZIP = ROOT / "TanghalDeck_Portable.zip"
 NATIVE_BUILD = ROOT / "build" / "native-vst3"
 NATIVE_HOST = NATIVE_BUILD / "bin" / "Release" / "tanghaldeck_vst3_host.exe"
@@ -114,7 +114,7 @@ def run_pyinstaller() -> None:
         "--onedir",
         "--windowed",
         "--name",
-        "DisplayControl",
+        "TanghalDeck",
         "--icon",
         "assets/icon.ico",
     ]
@@ -127,7 +127,7 @@ def run_pyinstaller() -> None:
         command.extend(("--paths", f"TanghalDeck/{folder}"))
     command.extend(("--paths", "hulma", "display_control.py"))
 
-    print("[1/3] Building DisplayControl with the shared PyInstaller configuration...", flush=True)
+    print("[1/3] Building TanghalDeck with the shared PyInstaller configuration...", flush=True)
     subprocess.run(command, cwd=ROOT, check=True)
 
 
@@ -183,7 +183,7 @@ def main() -> int:
         has_native_host = build_native_host()     # fail early, before the long app build
         run_pyinstaller()
         if not APP_DIST.is_dir():
-            raise RuntimeError("PyInstaller completed but dist/DisplayControl was not created.")
+            raise RuntimeError("PyInstaller completed but dist/TanghalDeck was not created.")
         stage_resources()
         if has_native_host:
             stage_native_host()
