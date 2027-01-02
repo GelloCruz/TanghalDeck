@@ -1,6 +1,7 @@
 """Scripture library: search Bible versions and present verses on a display."""
 import _paths  # noqa: F401
 import csv, json, re, sys, xml.etree.ElementTree as ET
+import bible_api
 import tkinter as tk
 from pathlib import Path
 from tkinter import colorchooser, filedialog, font as tkfont, messagebox, simpledialog, ttk
@@ -260,6 +261,13 @@ class Library:
                     self.bibles[f.stem] = read_bible(f)
                 except Exception as e:
                     print("Could not load", f, e)
+        self.api_file = ui.DATA_DIR / "api_bibles.json"
+        try:
+            self.api = dict(json.loads(self.api_file.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            self.api = {}
+        for name in self.api:
+            self.bibles[name] = bible_api.empty_books()
         import workspace
         win = self.win = workspace.host(app, f"bible:{mon.idx}", mon)
         win.title(f"Scripture Library – {app.display_name(mon)}")
@@ -288,6 +296,7 @@ class Library:
         self.version.bind("<<ComboboxSelected>>", lambda e: self.change_version())
         app.btn(top, "Search", self.run, small=True, primary=True).pack(side="left")
         extras = [app.btn(win, "Import version…", self.import_version, small=True),
+                  app.btn(win, "Add API…", self.add_api, small=True),
                   app.btn(win, "Add Bible Verse…", self.add_custom_verse, small=True)]
         second = tk.Frame(win, bg=ui.BG)       # used when the window is too narrow for one row
 
@@ -498,14 +507,85 @@ class Library:
 
     def run(self, save=True):
         v = self.version.get()
+        problem = self.fetch(list(self.api) if v == "All versions" else [v])
         self.results = search(self.bibles if v == "All versions" else {v: self.bibles[v]}, self.query.get())
         self.fill_list()
         self.status.config(text=f"{len(self.results)} verses" + (" (300 per version at most)" if len(self.results) >= 300 else ""))
+        if problem:
+            self.status.config(text=problem)
         if self.results:
             self.list.selection_set(0)
         self.preview()
         if save:
             self.remember_pick()
+
+    def fetch(self, names):
+        """Download the searched chapter for online versions. Returns an error message or ''."""
+        m = re.fullmatch(r"(.+?)\s*(\d+)(?:(?:\s*:\s*|\s+)\d+(?:\s*[-–]\s*\d+)?)?", self.query.get().strip())
+        book = find_book(m.group(1)) if m else None
+        if book is None:
+            return ""       # word search covers only chapters already opened
+        ch = 0 if book in bible_api.ONE_CHAPTER else int(m.group(2)) - 1
+        problem = ""
+        for name in names:
+            if name in self.api and 0 <= ch < 150 and not self.bibles[name][book][ch]:
+                self.status.config(text=f"Loading {name}…")
+                self.win.update_idletasks()
+                try:
+                    self.bibles[name][book][ch] = bible_api.chapter(self.api[name], book, ch, BOOKS[book])
+                except (ValueError, KeyError) as e:
+                    problem = f"{name}: {e}"
+        return problem
+
+    def add_api(self):
+        ui = sys.modules[type(self.app).__module__]
+        dialog = tk.Toplevel(self.win)
+        dialog.title("Add API")
+        dialog.configure(bg=ui.BG, padx=14, pady=12)
+        dialog.transient(self.win)
+        dialog.grab_set()
+        fields = []
+        for row, text in enumerate(("Version Name:", "API:")):
+            tk.Label(dialog, text=text, bg=ui.BG, fg=ui.FG).grid(row=row, column=0, sticky="w", pady=4)
+            entry = tk.Entry(dialog, width=44, bg=ui.INPUT, fg=ui.FG, insertbackground=ui.FG, relief="flat",
+                             highlightthickness=2, highlightbackground=ui.MUTED, highlightcolor=ui.ACCENT)
+            entry.grid(row=row, column=1, padx=(8, 0), ipady=4)
+            fields.append(entry)
+
+        def save():
+            name, key = fields[0].get().strip(), fields[1].get().strip()
+            if not name:
+                return
+            name = next((n for n in self.bibles if n.casefold() == name.casefold()), name)
+            if name in self.bibles and name not in self.api:
+                messagebox.showwarning("Add API", "An offline version already has that name.", parent=dialog)
+                return
+            updated = dict(self.api)
+            try:
+                if key:
+                    updated[name] = bible_api.connect(name, key)
+                elif updated.pop(name, None) is None:
+                    return
+                self.api_file.parent.mkdir(parents=True, exist_ok=True)
+                self.api_file.write_text(json.dumps(updated), encoding="utf-8")
+            except (ValueError, OSError) as e:
+                messagebox.showerror("Add API", str(e), parent=dialog)
+                return
+            self.api = updated
+            if key:
+                self.bibles[name] = bible_api.empty_books()
+            else:
+                del self.bibles[name]
+                self.results = [r for r in self.results if r[0] != name]
+                self.fill_list()
+            self.fill_versions()
+            if key:
+                self.version.set(name)
+                self.run()
+            dialog.destroy()
+
+        self.app.btn(dialog, "Save", save, primary=True).grid(row=2, column=1, sticky="e", pady=(10, 0))
+        fields[0].focus_set()
 
     def change_version(self):
         """Keep the same verse in the newly chosen version, and update the display at once."""

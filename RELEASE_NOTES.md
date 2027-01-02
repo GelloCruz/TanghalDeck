@@ -1,3 +1,9 @@
+# 1.1.43
+
+### Bible API Key
+- Added API Key button
+
+
 # 1.1.42
 
 ### Windows Build System
