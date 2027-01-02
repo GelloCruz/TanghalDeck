@@ -1,3 +1,13 @@
+# 1.1.42
+
+### Windows Build System
+- Added Development Build mode to reuse the PyInstaller cache and skip portable ZIP and installer generation.
+- Added Installer Only mode to compile the installer using the existing application build.
+- Added Release Build mode for a clean, reproducible build with portable ZIP and installer generation.
+- Preserved the native VST3 build cache during release builds.
+- Updated the build script to avoid unnecessary pip upgrades and reuse cached build artifacts during development.
+- Configured GitHub Actions to use the full Release Build mode.
+
 # 1.1.41
 
 ### Application Branding and Installation
