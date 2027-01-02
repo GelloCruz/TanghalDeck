@@ -1,11 +1,35 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+title TanghalDeck Build
+
 echo ==============================================
-echo   TanghalDeck - consistent Windows build
+echo   TanghalDeck - Smart Build
 echo   Standard Python: 3.12
 echo ==============================================
+echo.
+echo  [1] Development Build  - reuse cache, no ZIP/installer
+echo  [2] Installer Only     - use existing dist build
+echo  [3] Release Build      - clean build + portable ZIP + installer
+echo  [Q] Quit
+echo.
+choice /c 123Q /n /m "Select build mode: "
+if errorlevel 4 goto done
+if errorlevel 3 (
+  set "MODE=release"
+  goto findpy
+)
+if errorlevel 2 (
+  set "MODE=installer-only"
+  goto findpy
+)
+if errorlevel 1 (
+  set "MODE=development"
+  goto findpy
+)
+goto done
 
+:findpy
 set "PY="
 where py >nul 2>nul
 if not errorlevel 1 (
@@ -21,11 +45,10 @@ if not defined PY (
 )
 if defined PY goto havepy
 
-echo Python 3.12 not found. Installing it with winget (your other Python versions stay)...
+echo Python 3.12 not found. Installing it with winget...
 where winget >nul 2>nul
 if errorlevel 1 goto needpython
 winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
-rem this window does not see the new PATH yet, so look in the install folders
 set "PYDIR="
 for %%P in ("%LOCALAPPDATA%\Programs\Python\Python312\python.exe" "%ProgramFiles%\Python312\python.exe") do (
   if not defined PYDIR if exist %%P set "PYDIR=%%~dpP"
@@ -37,28 +60,35 @@ set "PY=python"
 if errorlevel 1 goto needpython
 
 :havepy
-
+echo.
 echo Using:
 %PY% --version
-for /f %%V in ('%PY% -c "from app_version import APP_VERSION; print(APP_VERSION)"') do set "APP_VERSION=%%V"
-if not defined APP_VERSION goto versionfail
+
+if "%MODE%"=="installer-only" goto installeronly
 
 echo.
-echo [1/4] Installing the shared dependency set...
-%PY% -m pip install --no-warn-script-location --upgrade pip
-if errorlevel 1 goto pipfail
-%PY% -m pip install --no-warn-script-location -r packaging\requirements-build.txt
+echo Checking/installing build dependencies...
+%PY% -m pip install --disable-pip-version-check --no-warn-script-location -r packaging\requirements-build.txt
 if errorlevel 1 goto pipfail
 %PY% -m pip check
 if errorlevel 1 goto pipfail
 
 echo.
-echo [2/4] Building application and portable ZIP...
-%PY% packaging\build_windows.py
+echo Starting %MODE% build...
+%PY% packaging\build_windows.py --mode %MODE%
 if errorlevel 1 goto buildfail
+if "%MODE%"=="development" goto devdone
+goto locateiscc
 
+:installeronly
 echo.
-echo [3/4] Locating Inno Setup...
+%PY% packaging\build_windows.py --mode installer-only
+if errorlevel 1 goto buildfail
+goto locateiscc
+
+:locateiscc
+echo.
+echo Locating Inno Setup...
 set "ISCC="
 if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
@@ -76,8 +106,10 @@ if defined ISCC goto haveiscc
 goto noinstaller
 
 :haveiscc
+for /f %%V in ('%PY% -c "from app_version import APP_VERSION; print(APP_VERSION)"') do set "APP_VERSION=%%V"
+if not defined APP_VERSION goto versionfail
 echo.
-echo [4/4] Building installer...
+echo Building installer for TanghalDeck %APP_VERSION%...
 "%ISCC%" "/DAppVersion=%APP_VERSION%" packaging\installer.iss
 if errorlevel 1 goto isfail
 
@@ -85,30 +117,34 @@ echo.
 echo ==============================================
 echo  BUILD COMPLETE
 echo  Installer : installer_output\TanghalDeck_Setup.exe
-echo  Portable  : TanghalDeck_Portable.zip
+if "%MODE%"=="release" echo  Portable  : TanghalDeck_Portable.zip
 echo ==============================================
 goto done
 
-:versionfail
-echo ERROR: Could not read APP_VERSION from app_version.py. Fix the version file before building.
+:devdone
+echo.
+echo DEVELOPMENT BUILD COMPLETE
+echo Application: dist\TanghalDeck
+echo Portable ZIP and installer were skipped.
 goto done
 
+:versionfail
+echo ERROR: Could not read APP_VERSION from app_version.py.
+goto done
 :needpython
-echo ERROR: Python 3.12 with Tcl/Tk is required for a consistent build.
-echo Install Python 3.12 and make sure Tcl/Tk is selected.
+echo ERROR: Python 3.12 with Tcl/Tk is required.
 goto done
 :noinstaller
 echo Inno Setup could not be found or installed.
-echo The portable build is available: TanghalDeck_Portable.zip
 goto done
 :pipfail
-echo Dependency installation or pip validation failed. Read the error above.
+echo Dependency installation or pip validation failed.
 goto done
 :buildfail
-echo Application or portable ZIP build failed. Read the error above.
+echo Build step failed. Read the error above.
 goto done
 :isfail
-echo Installer compilation failed. Read the error above.
+echo Installer compilation failed.
 :done
 echo.
 pause

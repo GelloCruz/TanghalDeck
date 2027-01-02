@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2022   # the native host is built with Visual Studio 2022
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -50,7 +50,7 @@ jobs:
       - name: Build application and portable ZIP
         env:
           REQUIRE_VST3_HOST: "1"
-        run: python packaging/build_windows.py
+        run: python packaging/build_windows.py --mode release
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
