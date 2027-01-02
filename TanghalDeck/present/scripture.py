@@ -243,6 +243,11 @@ class Library:
                 self.custom_verses = [x for x in loaded if isinstance(x, dict) and x.get("text", "").strip()]
         except (OSError, ValueError):
             pass
+        self.folder_file = ui.DATA_DIR / "scripture_folders.json"
+        try:
+            self.folders = [str(x) for x in json.loads(self.folder_file.read_text(encoding="utf-8"))]
+        except (OSError, ValueError, TypeError):
+            self.folders = []
         self.style = dict(DEFAULT_STYLE)
         try:
             self.style.update(json.loads(self.style_file.read_text(encoding="utf-8")))
@@ -348,6 +353,7 @@ class Library:
         # viewport width; its contents no longer force the pane wider than the window.
         panes = ttk.Panedwindow(main, orient="horizontal")
         panes.pack(fill="both", expand=True)
+        self.build_saved(panes, ui)
         left_panel = tk.Frame(panes, bg=ui.BG)
         side = tk.Frame(panes, bg=ui.BG, width=410)
         panes.add(left_panel, weight=4)
@@ -597,9 +603,9 @@ class Library:
         name, b, c, v, text = picked[0]
         if name == "Custom":
             if len(picked) == 1:
-                item = self.custom_verses[v]
-                ref = item.get("reference", "").strip() or "Custom verse"
-                return [(text, ref)], 0
+                rows = [r for r in self.results if r[0] == "Custom"]
+                return ([(r[4], self.custom_verses[r[3]].get("reference", "").strip() or "Custom verse")
+                         for r in rows], rows.index(picked[0]))
             refs = [(self.custom_verses[p[3]].get("reference", "").strip() or "Custom verse")
                     for p in picked]
             return [("\n".join(p[4] for p in picked), f"{refs[0]} – {refs[-1]}")], 0
@@ -694,6 +700,213 @@ class Library:
             if pick:
                 self.follow(pick)
 
+    # ---------- saved verses in folders (like Saved Lyrics) ----------
+    def build_saved(self, panes, ui):
+        self.ui, self.opened, self.sel = ui, set(), ("", "")
+        box = tk.Frame(panes, bg=ui.BG, width=280)
+        panes.add(box, weight=1)
+        tk.Label(box, text="Saved Verses", bg=ui.BG, fg=ui.FG, font=(ui.UI_FONT, 11, "bold")).pack(anchor="w")
+        grid = tk.Frame(box, bg=ui.BG)
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1, uniform="saved")
+        for row, col, span, text, fn in (
+                (0, 0, 2, "＋ New Folder", self.new_folder),
+                (1, 0, 1, "＋ Add Verse", self.add_custom_verse), (1, 1, 1, "＋ Save Selected", self.save_selected),
+                (2, 0, 1, "Import…", self.import_saved), (2, 1, 1, "Export…", self.export_menu)):
+            self.app.btn(grid, text, fn, small=True).grid(row=row, column=col, columnspan=span,
+                                                          sticky="nsew", padx=2, pady=2)
+        holder = tk.Frame(box, bg=ui.INPUT)
+        holder.pack(fill="both", expand=True, pady=(4, 0))
+        cv = tk.Canvas(holder, bg=ui.INPUT, highlightthickness=0, width=260)
+        bar = ttk.Scrollbar(holder, command=cv.yview)
+        cv.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        self.rows = tk.Frame(cv, bg=ui.INPUT)
+        inner = cv.create_window(0, 0, window=self.rows, anchor="nw")
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(inner, width=e.width))
+        self.rows.bind("<Configure>", lambda e: cv.configure(scrollregion=(0, 0, e.width, e.height)))
+        self.fill_tree()
+
+    def saved_row(self, text, kind, key, links=(), indent=0):
+        ui = self.ui
+        bg = ui.ACCENT if self.sel == (kind, key) else ui.BTN
+        fg = ui.ON_ACCENT if self.sel == (kind, key) else ui.FG
+        row = tk.Frame(self.rows, bg=bg, cursor="hand2")
+        row.pack(fill="x", pady=(3, 0), padx=(indent, 0))
+        for word, fn, color in links:
+            link = tk.Label(row, text=word, bg=bg, fg=color or fg, font=(ui.UI_FONT, 8), padx=4)
+            link.pack(side="right")
+            link.bind("<Button-1>", lambda e, f=fn: (f(), "break")[1])
+        label = tk.Label(row, text=text, bg=bg, fg=fg, font=(ui.UI_FONT, 10, "bold"), anchor="w", padx=7, pady=6)
+        label.pack(side="left", fill="x", expand=True)
+        for widget in (row, label):
+            widget.bind("<Button-1>", lambda e: self.open_saved(kind, key))
+            if kind == "v":
+                widget.bind("<Double-Button-1>", lambda e: self.present())
+
+    def fill_tree(self):
+        for child in self.rows.winfo_children():
+            child.destroy()
+        bad = self.ui.BAD
+        loose = [(i, x) for i, x in enumerate(self.custom_verses) if x.get("folder") not in self.folders]
+        for name in self.folders:
+            inside = [(i, x) for i, x in enumerate(self.custom_verses) if x.get("folder") == name]
+            is_open = name in self.opened
+            self.saved_row(f"{'▼' if is_open else '▶'}  {name}  ({len(inside)})", "f", name, (
+                ("Delete", lambda n=name: self.delete_saved("f", n), bad),
+                ("Rename", lambda n=name: self.rename_folder(n), None),
+                ("＋ Add", lambda n=name: self.add_to(n), None)))
+            if is_open:
+                for i, x in inside:
+                    self.verse_row(i, x, 14)
+        if loose and self.folders:
+            tk.Label(self.rows, text="Not in a folder", bg=self.ui.INPUT, fg=self.ui.MUTED,
+                     anchor="w", padx=7).pack(fill="x", pady=(8, 0))
+        for i, x in loose:
+            self.verse_row(i, x, 0)
+
+    def verse_row(self, i, x, indent):
+        self.saved_row(x.get("reference", "Custom verse"), "v", i, (
+            ("Delete", lambda: self.delete_saved("v", i), self.ui.BAD),
+            ("Edit", lambda: self.add_custom_verse(edit_index=i), None)), indent)
+
+    def add_to(self, name):
+        self.sel = ("f", name)
+        self.opened.add(name)
+        self.fill_tree()
+        self.add_custom_verse()
+
+    def current_folder(self):
+        kind, key = self.sel
+        if kind == "v" and key < len(self.custom_verses):
+            return self.custom_verses[key].get("folder", "")
+        return key if kind == "f" and key in self.folders else ""
+
+    def open_saved(self, kind, key):
+        if kind == "f":         # click a folder to open or close it, like Saved Lyrics
+            self.opened ^= {key}
+        self.sel = (kind, key)
+        self.fill_tree()
+        folder = self.current_folder()
+        rows = [i for i, x in enumerate(self.custom_verses) if x.get("folder", "") == folder]
+        self.results = [("Custom", -1, -1, i, self.custom_verses[i]["text"]) for i in rows]
+        self.fill_list()
+        if rows:
+            self.list.selection_set(rows.index(key) if kind == "v" else 0)
+        self.on_list_selection()
+        self.status.config(text=f"{folder or 'Not in a folder'}: {len(rows)} verses")
+
+    def store(self):
+        try:
+            self._save_custom_verses()
+            self.folder_file.write_text(json.dumps(self.folders, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("Could not save", str(exc), parent=self.win)
+        self.fill_tree()
+
+    def ask_name(self, title, old=""):
+        name = (simpledialog.askstring(title, "Folder name:", initialvalue=old, parent=self.win) or "").strip()
+        if name and name != old and name in self.folders:
+            messagebox.showwarning(title, "That folder already exists.", parent=self.win)
+            return ""
+        return name
+
+    def new_folder(self):
+        name = self.ask_name("New Folder")
+        if name and name not in self.folders:
+            self.folders.append(name)
+            self.sel = ("f", name)
+            self.opened.add(name)
+            self.store()
+
+    def rename_folder(self, old):
+        name = self.ask_name("Rename Folder", old)
+        if name and name != old:
+            self.folders[self.folders.index(old)] = name
+            for x in self.custom_verses:
+                if x.get("folder") == old:
+                    x["folder"] = name
+            if old in self.opened:
+                self.opened.add(name)
+            self.sel = ("f", name)
+            self.store()
+
+    def save_selected(self):
+        """Copy the highlighted search results into the selected folder."""
+        folder, added = self.current_folder(), []
+        for i in self.list.curselection():
+            name, b, c, n, text = self.results[i]
+            if name != "Custom":
+                added.append({"reference": f"{BOOKS[b]} {c + 1}:{n + 1} ({name})", "text": text, "folder": folder})
+        if not added:
+            messagebox.showinfo("Save", "Select a folder, search, then highlight the verses to save.", parent=self.win)
+            return
+        self.custom_verses += [x for x in added if x not in self.custom_verses]
+        self.opened.add(folder)
+        self.store()
+        self.status.config(text=f"Saved to {folder or 'Saved Verses (no folder)'}")
+
+    def delete_saved(self, kind, key):
+        if kind == "v":
+            if not messagebox.askyesno("Delete", "Delete this saved verse?", parent=self.win):
+                return
+            del self.custom_verses[key]
+        elif kind == "f":
+            answer = messagebox.askyesnocancel("Delete folder", f"Delete the verses inside '{key}' too?\n\n"
+                                               "No: keep the verses, outside any folder.", parent=self.win)
+            if answer is None:
+                return
+            if answer:
+                self.custom_verses = [x for x in self.custom_verses if x.get("folder") != key]
+            for x in self.custom_verses:
+                if x.get("folder") == key:
+                    x.pop("folder")
+            self.folders.remove(key)
+        self.sel = ("", "")
+        self.results = []
+        self.fill_list()
+        self.store()
+
+    def export_menu(self):
+        menu = tk.Menu(self.win, tearoff=0)
+        for name in self.folders:
+            menu.add_command(label=f"Folder: {name}", command=lambda n=name: self.export_saved(
+                [x for x in self.custom_verses if x.get("folder") == n], [n], n))
+        menu.add_command(label="Everything", command=lambda: self.export_saved(
+            self.custom_verses, self.folders, "All verses"))
+        menu.tk_popup(*self.win.winfo_pointerxy())
+
+    def export_saved(self, verses, folders, name):
+        path = filedialog.asksaveasfilename(parent=self.win, defaultextension=".dcverses", initialfile=name,
+                                            filetypes=[("Verses export", "*.dcverses")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(json.dumps({"folders": folders, "verses": verses}, ensure_ascii=False, indent=2),
+                                  encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("Export", str(exc), parent=self.win)
+            return
+        messagebox.showinfo("Export", f"Exported {len(verses)} verse(s).", parent=self.win)
+
+    def import_saved(self):
+        path = filedialog.askopenfilename(parent=self.win, filetypes=[("Verses export", "*.dcverses")])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            verses = [x for x in data["verses"] if str(x["text"]).strip()]
+            folders = [str(f) for f in data["folders"]]
+        except Exception as exc:
+            messagebox.showerror("Import", f"Could not import this file.\n\n{exc}", parent=self.win)
+            return
+        added = [x for x in verses if x not in self.custom_verses]
+        self.custom_verses += added
+        self.folders += [f for f in folders if f not in self.folders]
+        self.store()
+        messagebox.showinfo("Import", f"Added {len(added)} verse(s).", parent=self.win)
+
     def add_custom_verse(self, edit_index=None):
         """Add or edit pasted scripture text without requiring an installed Bible version."""
         ui = sys.modules[type(self.app).__module__]
@@ -717,6 +930,8 @@ class Library:
                              relief="flat", font=(ui.UI_FONT, 11))
         reference.grid(row=1, column=0, sticky="ew", padx=14, ipady=6)
         reference.insert(0, existing.get("reference", "John 3:16"))
+
+        folder = tk.StringVar(value=existing.get("folder", "") if editing else self.current_folder())
 
         editor_label = tk.Label(dialog, text="Paste or type the Bible verse / passage",
                                 bg=ui.BG, fg=ui.FG)
@@ -745,6 +960,10 @@ class Library:
         actions = tk.Frame(dialog, bg=ui.BG)
         actions.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 14))
 
+        tk.Label(tools, text="Folder:", bg=ui.BG, fg=ui.MUTED).pack(side="left", padx=(16, 4))
+        ttk.Combobox(tools, textvariable=folder, state="readonly", width=22,
+                     values=[""] + self.folders).pack(side="left")
+
         def save():
             ref = reference.get().strip()
             text = editor.get("1.0", "end-1c").strip()
@@ -754,6 +973,8 @@ class Library:
                 editor.focus_set()
                 return
             item = {"reference": ref or "Custom verse", "text": text}
+            if folder.get():
+                item["folder"] = folder.get()
             previous = list(self.custom_verses)
             if editing:
                 self.custom_verses[edit_index] = item
@@ -769,10 +990,12 @@ class Library:
                             for i, x in enumerate(self.custom_verses)]
             self.query.set("")
             self.version.set("All versions")
+            self.opened.add(folder.get())
+            self.fill_tree()
             self.fill_list()
-            self.list.selection_clear(0, "end")
-            self.list.selection_set(len(self.results) - 1)
-            self.list.see(len(self.results) - 1)
+            at = edit_index if editing else len(self.results) - 1
+            self.list.selection_set(at)
+            self.list.see(at)
             self.status.config(text=f"{len(self.custom_verses)} saved custom verses")
             self.preview()
             self.remember_pick()
@@ -831,6 +1054,7 @@ class Library:
             self.custom_verses = previous
             messagebox.showerror("Could not delete verse", str(exc), parent=self.win)
             return
+        self.fill_tree()
         self.results = [("Custom", -1, -1, i, x["text"])
                         for i, x in enumerate(self.custom_verses)]
         self.version.set("All versions")

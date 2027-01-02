@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import deck_pptx_edit
 import diagnostics
 import tkinter as tk
 import types
@@ -2867,6 +2868,27 @@ class DisplayWindow:
             pass
 
 
+def powerpoint_windows():
+    """Visible PowerPoint editor windows (the slide show window is a different kind)."""
+    found = []
+    try:
+        import win32gui
+
+        def visit(hwnd, _):
+            if win32gui.IsWindowVisible(hwnd) and win32gui.GetClassName(hwnd) == "PPTFrameClass":
+                found.append(hwnd)
+        win32gui.EnumWindows(visit, None)
+    except Exception as e:
+        print("Could not look for PowerPoint windows:", e)
+    return found
+
+
+def quit_powerpoint_if_unused(app):
+    """PowerPoint is shared by everyone who opens it: never close the user's own files."""
+    if int(app.Presentations.Count) == 0 and not powerpoint_windows():
+        app.Quit()
+
+
 class SlideExporter(threading.Thread):
     """Exports slide images in the background, using its own read-only PowerPoint
     instance, so the Tanghal Deck window never freezes while previews are built."""
@@ -2938,7 +2960,8 @@ class SlideExporter(threading.Thread):
         except Exception as e:
             self.results.put(("error", 0, str(e)))
         finally:
-            for fn in (lambda: pres.Close(), lambda: app.Quit(), lambda: pythoncom.CoUninitialize()):
+            for fn in (lambda: pres.Close(), lambda: quit_powerpoint_if_unused(app),
+                       lambda: pythoncom.CoUninitialize()):
                 try:
                     fn()
                 except Exception:
@@ -2956,6 +2979,88 @@ class PptController(threading.Thread):
         self.events = queue.Queue()
         self.count = 0
         self.hwnd = 0
+        self.hide_editor = False
+        self.hold = False
+        # PowerPoint shows a copy, so the real file stays free to edit and save
+        self.copy_dir, self.copies, self.show_path = None, 0, path
+
+    def _make_copy(self):
+        if self.copy_dir is None:
+            self.copy_dir = tempfile.mkdtemp(prefix="tanghal_show_")
+        self.copies += 1
+        stem, ext = os.path.splitext(os.path.basename(self.path))
+        # PowerPoint cannot open two files with the same name, so each copy has its own
+        target = os.path.join(self.copy_dir, f"{stem} (showing {os.path.basename(self.copy_dir)[-6:]}-{self.copies}){ext}")
+        shutil.copy2(self.path, target)
+        return target
+
+    def _open_show(self, app, path):
+        pres = app.Presentations.Open(FileName=path, ReadOnly=True, Untitled=False, WithWindow=False)
+        try:
+            st = pres.SlideShowSettings
+            for attr, value in (("ShowPresenterView", False), ("ShowType", 1),
+                                ("LoopUntilStopped", -1 if self.loop else 0)):
+                try:
+                    setattr(st, attr, value)
+                except Exception as e:
+                    print(f"Could not set {attr}:", e)
+            try:
+                show = st.Run()                  # works without ever showing the program
+            except Exception:
+                app.Visible = True               # some Office installations insist on this
+                show = st.Run()
+        except Exception:
+            pres.Close()
+            raise
+        return pres, show
+
+    def _reload(self, app, pres, show):
+        """Start the saved version on the same slide, then close the old one (no gap on screen)."""
+        idx = self._index(show)
+        old_path, self.show_path = self.show_path, self._make_copy()
+        try:
+            new_pres, new_show = self._open_show(app, self.show_path)
+        except Exception:
+            self.show_path = old_path
+            raise
+        self.count = int(new_pres.Slides.Count)
+        if idx:
+            self._com(lambda: new_show.View.GotoSlide(min(idx, self.count)))
+        self.hwnd = 0
+        self._position(new_show, new_pres)
+        for fn in (lambda: show.View.Exit(), pres.Close):
+            try:
+                fn()
+            except Exception:
+                pass
+        return new_pres, new_show
+
+    def _hide_editor(self):
+        """Keep the PowerPoint program out of sight; only its slide show is needed."""
+        if not self.hide_editor:
+            return
+        try:
+            import win32gui, win32con
+            for hwnd in powerpoint_windows():
+                win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+        except Exception as e:
+            print("Could not hide PowerPoint:", e)
+
+    def _hide_from_taskbar(self, hwnd):
+        """On a second display the show needs no taskbar button or Alt+Tab entry."""
+        try:
+            import win32api, win32gui, win32con
+            _, left, top, w, h = self.mon
+            here = win32api.MonitorFromPoint((0, 0))
+            if win32api.MonitorFromPoint((int(left + w // 2), int(top + h // 2))) == here:    # keep it if the show covers the main screen
+                return
+            style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+            style = (style | win32con.WS_EX_TOOLWINDOW) & ~win32con.WS_EX_APPWINDOW
+            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+            win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, style)
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOWNA)
+        except Exception as e:
+            print("Could not remove the slide show from the taskbar:", e)
 
     @staticmethod
     def _com(fn, tries=4):
@@ -2991,7 +3096,7 @@ class PptController(threading.Thread):
             print("Could not import win32gui:", e)
             return
         _, left, top, w, h = self.mon
-        target = os.path.splitext(os.path.basename(self.path))[0].lower()
+        target = os.path.splitext(os.path.basename(self.show_path))[0].lower()
         deadline = time.time() + wait
         hwnd = 0
         while time.time() < deadline and not hwnd:
@@ -3029,6 +3134,34 @@ class PptController(threading.Thread):
                 time.sleep(0.25)
         except Exception as e:
             print("Could not move PowerPoint slideshow:", e)
+        self._hide_from_taskbar(self.hwnd)
+        self._hide_editor()
+        self.hide_editor = False        # a PowerPoint window opened later is the user's own
+
+    @staticmethod
+    def _movies(show):
+        """The video shapes on the slide being shown."""
+        shapes = show.View.Slide.Shapes
+        for i in range(1, shapes.Count + 1):
+            shape = shapes(i)
+            try:
+                if shape.MediaType == 3:            # ppMediaTypeMovie; other shapes raise
+                    yield shape
+            except Exception:
+                pass
+
+    def _videos(self, show, pres):
+        """(shape id, place on the slide as fractions, playing) for each video."""
+        width, height = pres.PageSetup.SlideWidth, pres.PageSetup.SlideHeight
+        found = []
+        for shape in self._movies(show):
+            try:
+                playing = show.View.Player(shape.Id).State == 0
+            except Exception:
+                playing = False
+            found.append((int(shape.Id), (shape.Left / width, shape.Top / height,
+                          (shape.Left + shape.Width) / width, (shape.Top + shape.Height) / height), playing))
+        return found
 
     def _run_command(self, cmd, show, pres=None):
         try:
@@ -3089,6 +3222,13 @@ class PptController(threading.Thread):
                             player.Play()
                         elif player.State == 0:              # playing
                             player.Pause()
+            elif kind == "video":
+                movies = [m for m in self._movies(show) if len(cmd) < 2 or m.Id == cmd[1]]
+                if movies:
+                    player = show.View.Player(movies[0].Id)
+                    player.Pause() if player.State == 0 else player.Play()
+                else:
+                    self.events.put(("note", "There is no video on this slide"))
             elif kind == "goto":
                 n = max(1, min(self.count, int(cmd[1])))
                 self._com(lambda: show.View.GotoSlide(n))
@@ -3102,33 +3242,20 @@ class PptController(threading.Thread):
             import pythoncom
             import win32com.client
             pythoncom.CoInitialize()
+            # PowerPoint that is already open belongs to the user: leave its windows alone
+            self.hide_editor = not powerpoint_windows()
             app = win32com.client.DispatchEx("PowerPoint.Application")
-            # PowerPoint rejects app.Visible = False on some Office installations
-            # ("Hiding the application window is not allowed"). Keep the COM
-            # application visible to Office, but minimize its editor window after
-            # launching the separate slide-show window.
-            app.Visible = True
             stage = "opening the presentation"
-            pres = app.Presentations.Open(FileName=self.path, ReadOnly=True, Untitled=False, WithWindow=False)
+            shown = deck_pptx_edit.stamp(self.path)
+            self.show_path = self._make_copy()
             stage = f"starting the slide show on {self.mon_name}"
-            st = pres.SlideShowSettings
-            for attr, value in (("ShowPresenterView", False), ("ShowType", 1),
-                                ("LoopUntilStopped", -1 if self.loop else 0)):
-                try:
-                    setattr(st, attr, value)
-                except Exception as e:
-                    print(f"Could not set {attr}:", e)
-            show = st.Run()
-            # Minimize only the PowerPoint editor/application window. The slide-show
-            # has its own window and is positioned/restored independently below.
-            try:
-                app.WindowState = 2  # ppWindowMinimized
-            except Exception as e:
-                print("Could not minimize PowerPoint editor window:", e)
+            pres, show = self._open_show(app, self.show_path)
             self._position(show, pres)
             self.count = int(pres.Slides.Count)
             self.events.put(("started", self.count))
             last, fail, ended = None, 0, False
+            pending, tries = None, 0
+            reported = None
             while True:
                 try:
                     cmd = self.cmds.get(timeout=0.4)
@@ -3138,6 +3265,20 @@ class PptController(threading.Thread):
                     if cmd[0] == "end":
                         break
                     show = self._run_command(cmd, show, pres) or show
+                now = deck_pptx_edit.stamp(self.path)
+                if now and now != shown and not self.hold:
+                    if now != pending:              # wait until the file stops changing
+                        pending, tries = now, 0
+                    else:
+                        try:
+                            pres, show = self._reload(app, pres, show)
+                            shown, last = now, None
+                            self.events.put(("reloaded", self.count))
+                        except Exception as e:      # PowerPoint may be busy saving
+                            tries += 1
+                            if tries >= 10:
+                                shown = now
+                                self.events.put(("note", f"Could not load the changes: {e}"[:110]))
                 idx = self._index(show)
                 if idx is None:
                     fail += 1
@@ -3149,6 +3290,13 @@ class PptController(threading.Thread):
                     if idx != last:
                         last = idx
                         self.events.put(("state", idx, False))
+                    try:
+                        state = (idx, self._videos(show, pres))
+                        if state != reported:
+                            reported = state
+                            self.events.put(("videos",) + state)
+                    except Exception:
+                        pass                        # PowerPoint is busy: next round
         except ImportError:
             self.events.put(("start_error", "PowerPoint support missing",
                              "PowerPoint control needs Microsoft PowerPoint and pywin32. Run start.bat again, "
@@ -3156,7 +3304,8 @@ class PptController(threading.Thread):
         except Exception as e:
             self.events.put(("start_error", stage, str(e)))
         finally:
-            for fn in (lambda: show.View.Exit(), lambda: pres.Close(), lambda: app.Quit(),
+            for fn in (lambda: show.View.Exit(), lambda: pres.Close(), lambda: quit_powerpoint_if_unused(app),
+                       lambda: shutil.rmtree(self.copy_dir, ignore_errors=True),
                        lambda: pythoncom.CoUninitialize()):
                 try:
                     fn()
@@ -5261,6 +5410,8 @@ class App:
                               ("presentation",), "presentation_folder", "last_presentation_dir")
         if not path:
             return
+        if str(path).lower().endswith(".tdeck") or not self.powerpoint_installed():
+            return self.show_without_powerpoint(mon, path)
         self.stop_ppt()
         self.close_display(mon.idx)  # a black screen / timer / media window would sit on top of the slide show
         self.ppt_path = path
@@ -5275,6 +5426,25 @@ class App:
         self.ppt_ctl.start()
         self.bar_status.config(text="Starting PowerPoint…")
         self.root.after(80, lambda: self.pump_ppt(token))
+
+    def powerpoint_installed(self):
+        try:
+            import winreg
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"PowerPoint.Application\CLSID"))
+            return True
+        except (ImportError, OSError):
+            return False
+
+    def show_without_powerpoint(self, mon, path):
+        """Play a presentation with TanghalDeck's own slide show, run from the PowerPoint Remote."""
+        import deck_show
+        try:
+            slides = deck_show.read_deck(path, DATA_DIR)
+        except Exception as exc:
+            messagebox.showerror("Open presentation", f"TanghalDeck could not read this file "
+                                 f"(old .ppt files must be saved as .pptx first).\n\n{exc}")
+            return
+        deck_show.present(self, mon, slides, path)
 
     def show_current_powerpoint(self):
         """Bring back the current PowerPoint remote and slide show without asking for the file again."""
@@ -5323,7 +5493,11 @@ class App:
         self.ppt_thumbs = [None] * self.ppt_count
         self.ppt_hi_ready, self.ppt_loaded, self.exporter_failed = set(), 0, False
         self.stop_exporter()
-        self.exporter = SlideExporter(self.ppt_path, self.ppt_folder(), self.ppt_count)
+        if hasattr(self.ppt_ctl, "make_exporter"):      # TanghalDeck's own slide show
+            self.exporter = self.ppt_ctl.make_exporter(self.ppt_folder(), self.ppt_count)
+        else:
+            self.exporter = SlideExporter(getattr(self.ppt_ctl, "show_path", self.ppt_path),
+                                          self.ppt_folder(), self.ppt_count)
         self.exporter.start()
 
         win = self.ppt_remote = tk.Toplevel(self.root)
@@ -5347,6 +5521,10 @@ class App:
                    self.btn(controls, "◀ Previous", self.ppt_previous)]
         self.ppt_next_btn = self.btn(controls, "Next ▶", self.ppt_next, primary=True)
         buttons.append(self.ppt_next_btn)
+        buttons.insert(1, self.btn(controls, "Play / Pause video", lambda: self.ppt_cmd("video")))
+        import deck_pptx_edit
+        if deck_pptx_edit.can_edit(self.ppt_path) or deck_pptx_edit.from_studio(self.ppt_path):
+            buttons.insert(1, self.btn(controls, "Edit this PowerPoint", lambda: deck_pptx_edit.edit(self)))
         top.grid_columnconfigure(2, weight=1)
 
         def arrange_buttons(e=None):      # reflows the header so nothing is cut off at any window width
@@ -5358,7 +5536,7 @@ class App:
             head = title_w + self.ppt_position.winfo_reqwidth() + 40
             stacked = width < head        # title and slide number no longer fit side by side
             beside = width >= sum(b.winfo_reqwidth() + 8 for b in buttons) + head + 120
-            columns = 4 if width >= cell * 4 else 2 if width >= cell * 2 else 1
+            columns = len(buttons) if width >= cell * len(buttons) else 2 if width >= cell * 2 else 1
 
             title.config(wraplength=max(1, width - 24), justify="left")
             title.grid(row=0, column=0, columnspan=4 if stacked else 1, sticky="w", padx=10, pady=(8, 2) if stacked else 8)
@@ -5374,7 +5552,7 @@ class App:
 
             for i, b in enumerate(buttons):
                 b.grid(row=i // columns, column=i % columns, sticky="ew", padx=4, pady=3)
-            for i in range(4):
+            for i in range(len(buttons)):
                 controls.grid_columnconfigure(i, weight=1 if i < columns else 0,
                                               uniform="ppt" if i < columns and not beside else "")
             if beside:
@@ -5400,6 +5578,7 @@ class App:
         self.ppt_cur_canvas = tk.Canvas(left, bg="black", highlightthickness=0, width=1, height=1)
         self.ppt_cur_canvas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         body.add(left, minsize=240, stretch="always")
+        self.build_timeline()
 
         right = self.ppt_right = tk.Frame(body, bg=CARD)
         panes = self.ppt_panes = tk.PanedWindow(right, orient="vertical", bg=CARD, sashwidth=8, sashrelief="flat", opaqueresize=True)
@@ -5434,7 +5613,15 @@ class App:
             cv.bind("<Configure>", lambda e: self.schedule_remote_redraw())
         self.ppt_gallery.bind("<Configure>", lambda e: self.schedule_gallery_draw())
         self.ppt_gallery.bind("<Button-1>", self.gallery_click)
-        for key, fn in (("<Right>", self.ppt_next), ("<space>", self.ppt_next), ("<Next>", self.ppt_next),
+        def space():      # play / pause on a slide with a video, otherwise next
+            slide, videos = getattr(self, "ppt_videos", (0, []))
+            if hasattr(self.ppt_ctl, "make_exporter"):     # our own show knows what is still to appear
+                self.ppt_cmd("space")
+            elif videos and slide == self.ppt_last_idx:
+                self.ppt_cmd("video")
+            else:
+                self.ppt_next()
+        for key, fn in (("<Right>", self.ppt_next), ("<space>", space), ("<Next>", self.ppt_next),
                         ("<Left>", self.ppt_previous), ("<Prior>", self.ppt_previous),
                         ("<Home>", lambda: self.ppt_goto(1)), ("<End>", lambda: self.ppt_goto(self.ppt_count))):
             win.bind(key, lambda e, fn=fn: fn())
@@ -5446,6 +5633,25 @@ class App:
         self.root.after(50, lambda: self.pump_exporter(token))
 
 
+
+    def reload_ppt_previews(self, count):
+        """The file was saved again: draw new previews without reopening the remote."""
+        self.stop_exporter()
+        self.ppt_reloads = getattr(self, "ppt_reloads", 0) + 1     # a new folder: old pictures are stale
+        os.makedirs(self.ppt_folder(), exist_ok=True)
+        self.slide_cache.clear()
+        self.thumb_photos.clear()
+        self.ppt_count = int(count)
+        self.ppt_thumbs = (list(self.ppt_thumbs) + [None] * self.ppt_count)[:self.ppt_count]
+        self.ppt_hi_ready, self.ppt_loaded, self.exporter_failed = set(), 0, False
+        self.exporter = SlideExporter(self.ppt_ctl.show_path, self.ppt_folder(), self.ppt_count)
+        self.exporter.start()
+        self._gal_region = None
+        if self.remote_alive():
+            if self.ppt_last_idx:
+                self.apply_ppt_state(min(self.ppt_last_idx, self.ppt_count), False, force=True)
+            self.schedule_gallery_draw()
+            self.ppt_flash("Updated with your latest changes")
 
     def remote_alive(self):
         try:
@@ -5483,7 +5689,8 @@ class App:
             return
         scale = min(cw / src.width, ch / src.height)
         nw, nh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
-        photo = ImageTk.PhotoImage(src.resize((nw, nh), RESAMPLE))
+        quick = getattr(self, "ppt_dragging", False)     # rougher but faster while something is dragged
+        photo = ImageTk.PhotoImage(src.resize((nw, nh), Image.BILINEAR if quick else RESAMPLE))
         setattr(self, attr, photo)
         canvas.create_image(cw // 2, ch // 2, image=photo)
 
@@ -5500,6 +5707,39 @@ class App:
         last = self.ppt_last_idx >= self.ppt_count > 0
         self.draw_fit(self.ppt_next_canvas, self.ppt_next_src, "ppt_next_photo",
                       "Last slide" if last else "")
+        self.draw_video_buttons()
+
+    def draw_video_buttons(self):
+        """A play / pause button on each video in the Current Slide preview, as in PowerPoint."""
+        if not self.remote_alive():
+            return
+        cv, src = self.ppt_cur_canvas, self.ppt_cur_src
+        cv.delete("video_button")
+        cv.config(cursor="")
+        slide, videos = getattr(self, "ppt_videos", (0, []))
+        cw, ch = cv.winfo_width(), cv.winfo_height()
+        if src is None or slide != self.ppt_last_idx or cw < 4 or ch < 4:
+            return
+        scale = min(cw / src.width, ch / src.height)
+        w, h = src.width * scale, src.height * scale
+        left, top = (cw - w) / 2, (ch - h) / 2
+        for n, (x0, y0, x1, y1), playing in videos:
+            x, y = left + (x0 + x1) / 2 * w, top + (y0 + y1) / 2 * h
+            r = max(14, min(34, (y1 - y0) * h * .18))
+            if playing:                     # out of the way of the picture while it plays
+                y = top + y1 * h - r - 6
+            tags = ("video_button", f"video_{n}")
+            cv.create_oval(x - r, y - r, x + r, y + r, fill="#111111", outline="#ffffff", width=2, tags=tags)
+            if playing:
+                for dx in (-.28, .28):
+                    cv.create_rectangle(x + (dx - .13) * r, y - .45 * r, x + (dx + .13) * r, y + .45 * r,
+                                        fill="#ffffff", outline="", tags=tags)
+            else:
+                cv.create_polygon(x - .3 * r, y - .48 * r, x - .3 * r, y + .48 * r, x + .52 * r, y,
+                                  fill="#ffffff", outline="", tags=tags)
+            cv.tag_bind(f"video_{n}", "<Button-1>", lambda e, n=n: self.ppt_cmd("video", n))
+            cv.tag_bind(f"video_{n}", "<Enter>", lambda e: cv.config(cursor="hand2"))
+            cv.tag_bind(f"video_{n}", "<Leave>", lambda e: cv.config(cursor=""))
 
 
     def pump_exporter(self, token):
@@ -5690,6 +5930,9 @@ class App:
             return black
         if self.ppt_ctl is not None and self.ppt_mon is not None and self.ppt_mon.idx == m.idx:
             src = self.ppt_cur_src      # the slide show itself is hidden: show the current slide
+            live = getattr(self, "ppt_live", None)
+            if live and live[0] is self.ppt_ctl:
+                src = live[1]           # our own show: as it is this moment, video included
             if src is not None:
                 img = ImageOps.contain(src, black.size)
                 black.paste(img, ((m.w - img.width) // 2, (m.h - img.height) // 2))
@@ -5820,6 +6063,8 @@ class App:
                     fast.setdefault(w.mon.idx, 1.0 / performance.get("fps"))
                 elif w.mode in ("lyrics", "scripture") and w.arg.get("style", {}).get("bg_media"):
                     fast.setdefault(w.mon.idx, performance.get("grab"))
+            if self.ppt_ctl is not None and self.ppt_mon is not None and getattr(self, "ppt_playing", False):
+                fast.setdefault(self.ppt_mon.idx, PreviewWorker.VIDEO)
             for s in self.stages.values():   # keep their previews in step with the lyrics or verse
                 fast.setdefault(s.mon.idx, performance.get("grab"))
             panels = []
@@ -6657,6 +6902,8 @@ if __name__ == "__main__":
     try:
         import window_buttons
         window_buttons.install_tk()
+        import deck_package
+        deck_package.clean_unused(DATA_DIR)       # media copies of deleted slides
         app = App()
         if (DATA_DIR / "setups" / "startup.txt").exists():
             app.root.after(2000, lambda: open_instruments(app))

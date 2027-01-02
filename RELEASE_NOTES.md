@@ -1,3 +1,20 @@
+# 1.1.40
+
+### PowerPoint Remote
+- Space now plays or pauses a video. On a slide with animations, Space shows the animations first. (TanghalDeck's own slide show)
+- Added a video time bar with ⏪ 10s and 10s ⏩ buttons, shown only to the operator.
+- When presenting from Deck Studio, text boxes and videos can now be moved and resized, not just pictures.
+- Double-click a text box to edit its words. Ctrl+Enter or a click outside saves, Esc cancels.
+
+### Deck Studio
+- Added the same video time bar and 10-second buttons under the slide.
+
+### Fixes
+- Fixed a crash that could happen when playing a video.
+- Fixed a resized picture showing its old size again, and the flicker after resizing.
+- Fixed a video possibly playing twice after its layer order was changed during a show.
+- Added an error message when a recent PowerPoint file cannot be read.
+
 # 1.1.39
 
 ### Virtual Instruments

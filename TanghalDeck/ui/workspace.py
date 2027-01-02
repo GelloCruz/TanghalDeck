@@ -159,9 +159,11 @@ class Workspace:
         elif section == "media":
             app.open_media_library(mon)
         elif section == "powerpoint":
-            self.shortcuts("powerpoint", "PowerPoint", "Slides are controlled from the PowerPoint remote window.",
-                           (("Open presentation…", lambda: app.show_powerpoint(self.mon())),
-                            ("Show current presentation", app.show_current_powerpoint)))
+            import deck_maker
+            if getattr(self, "deck_open", False) and "powerpoint:deck" in self.pages:
+                return self.show("powerpoint:deck")
+            import deck_recent
+            deck_recent.show_page(self)
         else:
             self.shortcuts("backgrounds", "Backgrounds and animation",
                            "Lyrics backgrounds open for the song selected in Lyrics. "

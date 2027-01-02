@@ -63,10 +63,64 @@ class PptPages:
         if self.ppt_ctl is not None:
             self.ppt_ctl.cmds.put(cmd)
 
+    # ----- video time bar: in the remote only, never on the display -----
+    def build_timeline(self):
+        row = self.ppt_time_row = tk.Frame(self.ppt_left, bg=CARD)
+        self.ppt_time, self.ppt_drag = None, None
+        self.btn(row, "⏪ 10s", lambda: self.skip_video(-10), small=True).pack(side="left", padx=(0, 6))
+        self.btn(row, "10s ⏩", lambda: self.skip_video(10), small=True).pack(side="right", padx=(6, 0))
+        self.ppt_time_label = tk.Label(row, bg=CARD, fg=FG, font=(UI_FONT, 10))
+        self.ppt_time_label.pack(side="right", padx=6)
+        bar = self.ppt_time_bar = tk.Canvas(row, bg=CARD, highlightthickness=0, width=1, height=22, cursor="hand2")
+        bar.pack(side="left", fill="x", expand=True)
+        bar.bind("<Button-1>", self.drag_timeline)
+        bar.bind("<B1-Motion>", self.drag_timeline)
+        bar.bind("<ButtonRelease-1>", self.drop_timeline)
+
+    def draw_timeline(self, state):
+        """state is (video number, seconds in, length), or None to hide the bar."""
+        row = self.ppt_time_row
+        if not row.winfo_exists():
+            return
+        self.ppt_time = state
+        if state is None:
+            self.ppt_drag = None
+            row.pack_forget()
+            return
+        if not row.winfo_manager():     # before the preview, so a small window cannot squeeze it out
+            row.pack(side="bottom", fill="x", padx=10, pady=(0, 10), before=self.ppt_cur_canvas)
+        _, at, length = state
+        if self.ppt_drag is not None:
+            at = self.ppt_drag * length
+        clock = lambda s: f"{int(s) // 60}:{int(s) % 60:02d}"
+        self.ppt_time_label.config(text=f"{clock(at)} / {clock(length)}")
+        bar = self.ppt_time_bar
+        w, x = bar.winfo_width(), 8
+        x += max(0, w - 16) * at / length
+        bar.delete("all")
+        bar.create_line(8, 11, w - 8, 11, fill=BORDER, width=5, capstyle="round")
+        bar.create_line(8, 11, x, 11, fill=ACCENT, width=5, capstyle="round")
+        bar.create_oval(x - 7, 4, x + 7, 18, fill="#ffffff", outline=ACCENT, width=2)
+
+    def drag_timeline(self, e):
+        if self.ppt_time:
+            self.ppt_drag = min(1, max(0, (e.x - 8) / max(1, self.ppt_time_bar.winfo_width() - 16)))
+            self.draw_timeline(self.ppt_time)
+
+    def drop_timeline(self, e):
+        if self.ppt_time and self.ppt_drag is not None:
+            self.ppt_cmd("seek", self.ppt_time[0], self.ppt_drag * self.ppt_time[2])
+        self.ppt_drag = None
+
+    def skip_video(self, seconds):
+        if self.ppt_time:
+            self.ppt_cmd("seek", self.ppt_time[0], self.ppt_time[1] + seconds)
+
     def pump_ppt(self, token):
         ctl = self.ppt_ctl
         if token != self.ppt_token or ctl is None:
             return
+        ctl.hold = bool(getattr(self, "blackout", False))   # a reload must not cover a black screen
         try:
             for _ in range(20):
                 try:
@@ -74,11 +128,17 @@ class PptPages:
                 except queue.Empty:
                     break
                 kind = ev[0]
-                if kind == "started":
+                if kind == "videos":
+                    self.ppt_videos = (ev[1], ev[2])
+                    self.draw_video_buttons()
+                elif kind == "started":
+                    self.ppt_videos = (0, [])
                     self.bar_status.config(text="")
                     self.open_powerpoint_remote(ev[1])
                 elif kind == "state":
                     self.apply_ppt_state(ev[1], ev[2])
+                elif kind == "reloaded":
+                    self.reload_ppt_previews(ev[1])
                 elif kind == "note":
                     self.ppt_flash(ev[1])
                 elif kind == "start_error":
@@ -101,7 +161,7 @@ class PptPages:
 
     # ----- remote window -----
     def ppt_folder(self):
-        return os.path.join(tempfile.gettempdir(), "DisplayControlPPT", str(self.ppt_token))
+        return os.path.join(tempfile.gettempdir(), "DisplayControlPPT", f"{self.ppt_token}-{getattr(self, 'ppt_reloads', 0)}")
 
     def customize_ppt_remote_layout(self):
         """Let the operator choose a saved arrangement for the PowerPoint remote."""

@@ -25,6 +25,8 @@ COLLECT_ALL = (
     "imageio_ffmpeg",
     "faster_whisper",
     "yt_dlp",
+    "pptx",
+    "tkinterdnd2",
     "rembg",
     "onnxruntime",
     "soundcard",

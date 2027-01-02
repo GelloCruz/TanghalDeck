@@ -19,3 +19,5 @@ onnxruntime
 # Optional: accurate available/total RAM reporting for Hulma's adaptive AI runtime
 psutil>=5.9
 pedalboard>=0.9
+python-pptx
+tkinterdnd2
